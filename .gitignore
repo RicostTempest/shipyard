@@ -1,0 +1,50 @@
+# Root directories are local unless explicitly maintained by the project.
+/*/
+!/src/
+!/skill/
+!/docs/
+
+# Existing versioned components carried into the new repository.
+!/.github/
+!/.vscode/
+/.vscode/*
+!/.vscode/quick-deploy.json
+!/docker/
+!/examples/
+!/vscode-quick-deploy/
+/docs/*
+!/docs/frontend-platform-refactor-plan.md
+!/docs/vscode-frontend-deploy-plugin-plan.md
+
+# Dependencies
+node_modules/
+
+# Build and test outputs
+/target/
+dist/
+coverage/
+*.zip
+*.vsix
+
+# Runtime data
+/uploads/
+/db/
+
+# IDE metadata
+/.idea/
+
+# Local scratch workspaces
+/work/
+/.codex/
+/outputs/
+/tauri-quick-deploy-workbench/
+/architecture/
+/scripts/
+/tools/
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+__MACOSX/
+._*

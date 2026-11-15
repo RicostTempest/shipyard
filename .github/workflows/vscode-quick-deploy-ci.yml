@@ -1,0 +1,35 @@
+name: Shipyard CI
+
+on:
+  push:
+    paths:
+      - "vscode-quick-deploy/**"
+      - ".github/workflows/vscode-quick-deploy-ci.yml"
+  pull_request:
+    paths:
+      - "vscode-quick-deploy/**"
+      - ".github/workflows/vscode-quick-deploy-ci.yml"
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: vscode-quick-deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: vscode-quick-deploy/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run compile

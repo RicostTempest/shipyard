@@ -1,0 +1,189 @@
+{
+  "name": "shipyard",
+  "displayName": "Shipyard",
+  "description": "Build, package and deploy frontend projects through Shipyard Platform.",
+  "version": "0.4.1",
+  "publisher": "windsoft",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "deploy",
+    "frontend",
+    "zip"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onView:quickDeploy.dashboard",
+    "onCommand:quickDeploy.buildAndDeploy",
+    "onCommand:quickDeploy.deployArtifact",
+    "onCommand:quickDeploy.buildArtifact",
+    "onCommand:quickDeploy.initializeProject",
+    "onCommand:quickDeploy.configurePlatform",
+    "onCommand:quickDeploy.showLatestDeployment",
+    "onCommand:quickDeploy.showTools",
+    "onCommand:quickDeploy.refreshView"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "quickDeploy",
+          "title": "Shipyard",
+          "icon": "media/quick-deploy.svg"
+        }
+      ]
+    },
+    "views": {
+      "quickDeploy": [
+        {
+          "id": "quickDeploy.dashboard",
+          "name": "部署中心",
+          "type": "webview",
+          "contextualTitle": "Shipyard"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "quickDeploy.buildAndDeploy",
+        "title": "Shipyard: 构建并部署",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "quickDeploy.buildArtifact",
+        "title": "Shipyard: 仅构建 ZIP",
+        "icon": "$(package)"
+      },
+      {
+        "command": "quickDeploy.deployArtifact",
+        "title": "Shipyard: 选择历史 ZIP 部署",
+        "icon": "$(history)"
+      },
+      {
+        "command": "quickDeploy.initializeProject",
+        "title": "Shipyard: 初始化项目配置",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "quickDeploy.configurePlatform",
+        "title": "Shipyard: 管理平台地址",
+        "icon": "$(server-environment)"
+      },
+      {
+        "command": "quickDeploy.showLatestDeployment",
+        "title": "Shipyard: 查看最近部署",
+        "icon": "$(history)"
+      },
+      {
+        "command": "quickDeploy.showTools",
+        "title": "Shipyard: 工具",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "quickDeploy.refreshView",
+        "title": "Shipyard: 刷新部署面板",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "quickDeploy.showTools",
+          "when": "view == quickDeploy.dashboard",
+          "group": "navigation@1"
+        },
+        {
+          "command": "quickDeploy.refreshView",
+          "when": "view == quickDeploy.dashboard",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Shipyard",
+      "properties": {
+        "quickDeploy.platformProfiles": {
+          "type": "object",
+          "default": {},
+          "description": "多个命名部署平台。项目配置中的 platformProfile 是下拉框默认值，部署前可切换。",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "baseUrl"
+            ],
+            "properties": {
+              "baseUrl": {
+                "type": "string",
+                "description": "平台地址，例如 http://localhost:8210"
+              },
+              "production": {
+                "type": "boolean",
+                "default": false,
+                "description": "是否为生产环境；生产部署会二次确认。"
+              }
+            }
+          }
+        },
+        "quickDeploy.confirmBeforeProduction": {
+          "type": "boolean",
+          "default": true,
+          "description": "生产环境部署前显示确认信息。"
+        },
+        "quickDeploy.httpProxy": {
+          "type": "string",
+          "default": "",
+          "description": "可选 HTTP/HTTPS 代理地址；为空时尝试使用 VS Code 的 http.proxy。"
+        },
+        "quickDeploy.requestTimeoutSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 5,
+          "maximum": 3600,
+          "description": "平台普通请求和上传超时秒数。"
+        },
+        "quickDeploy.deployTimeoutMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 1440,
+          "description": "等待部署任务完成的最长分钟数。"
+        }
+      }
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": ".vscode/quick-deploy.json",
+        "url": "./schemas/quick-deploy.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "compile": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "test": "vitest run",
+    "package": "npm run check && npm run test && npm run compile && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "axios": "^1.11.0",
+    "form-data": "^4.0.4",
+    "minimatch": "^10.0.3"
+  },
+  "devDependencies": {
+    "@types/archiver": "^8.0.0",
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^20.19.9",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "adm-zip": "^0.5.16",
+    "esbuild": "^0.25.8",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,73 @@
+# Server Configuration
+server:
+  port: 8210
+  servlet:
+    context-path: /
+
+# Thymeleaf Configuration
+spring:
+  application:
+    name: shipyard-server
+  thymeleaf:
+    prefix: classpath:/templates/
+    suffix: .html
+    mode: HTML
+    encoding: UTF-8
+    cache: false
+
+  # Datasource Configuration
+  datasource:
+    # Production must set QUICK_DEPLOY_DB_PATH to a stable absolute path outside the release directory.
+    url: jdbc:sqlite:${QUICK_DEPLOY_DB_PATH:${user.dir}/db/deploy.db}
+    driver-class-name: org.sqlite.JDBC
+    username: sa
+    password:
+
+  # Database Initialization
+  sql:
+    init:
+      schema-locations: classpath:db/schema.sql
+      mode: always
+
+  # File Upload Configuration
+  servlet:
+    multipart:
+      max-file-size: 500MB
+      max-request-size: 500MB
+
+# MyBatis-Plus Configuration
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  type-aliases-package: com.windsoft.shipyard.entity
+  global-config:
+    db-config:
+      id-type: AUTO
+      table-underline: true
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+# Custom Configuration
+app:
+  upload-dir: ${QUICK_DEPLOY_UPLOAD_DIR:${user.dir}/uploads}
+  database:
+    # Safe by default: only a first-time installation may explicitly allow creating a new database.
+    require-existing: ${QUICK_DEPLOY_DB_REQUIRE_EXISTING:true}
+  history:
+    size: 10
+  frontend:
+    backup-retention: 2
+    archive:
+      max-entries: 20000
+      max-expanded-bytes: 2147483648
+      max-single-file-bytes: 524288000
+      max-compression-ratio: 100
+
+# Logging Configuration
+logging:
+  level:
+    org.springframework.web: INFO
+    org.springframework.jdbc: WARN
+    org.apache.ibatis: WARN
+    com.baomidou.mybatisplus: WARN
+    com.windsoft.shipyard: DEBUG

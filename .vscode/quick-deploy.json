@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "vue3-quick-deploy-demo",
+      "name": "Vue 3 Shipyard Demo",
+      "root": ".",
+      "buildCommand": "npm run build",
+      "outputDir": "dist",
+      "artifactName": "vue3-quick-deploy-demo.zip",
+      "platformProfile": "131",
+      "deployConfigCode": "vue3-linux-demo",
+      "exclude": [
+        "**/*.map",
+        "**/.DS_Store",
+        "**/Thumbs.db"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+services:
+  quick-deploy-linux:
+    build:
+      context: .
+      dockerfile: docker/linux-all-in-one/Dockerfile
+    image: quick-deploy-linux-all-in-one:0.1.0
+    container_name: quick-deploy-linux-e2e
+    environment:
+      JAVA_OPTS: "-Xms128m -Xmx512m"
+      QUICK_DEPLOY_DB_PATH: "/app/db/deploy.db"
+      # This isolated demo volume may create its database on the first start.
+      QUICK_DEPLOY_DB_REQUIRE_EXISTING: "false"
+      QUICK_DEPLOY_UPLOAD_DIR: "/app/uploads"
+      # The demo stack opts in to one-time seed creation. Existing configurations are never updated.
+      QUICK_DEPLOY_SEED_DEMO_CONFIG: "true"
+    ports:
+      - "8088:80"
+      - "18210:8210"
+    volumes:
+      - quick-deploy-linux-db:/app/db
+      - quick-deploy-linux-uploads:/app/uploads
+      # Mount the parent so the platform can atomically rename vue3-demo during release switching.
+      - quick-deploy-linux-site:/srv/www
+    restart: unless-stopped
+
+volumes:
+  quick-deploy-linux-db:
+  quick-deploy-linux-uploads:
+  quick-deploy-linux-site:
