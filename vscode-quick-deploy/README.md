@@ -1,5 +1,7 @@
 # Shipyard
 
+`0.5.0` 为 Shipyard 新平台对接版本，插件发布标识为 `windsoft.shipyard`。
+
 Shipyard 是配套当前部署平台的 VS Code 前端发布插件。它在本地执行项目构建命令，将产物目录直接打成 ZIP，通过人工可读的 `deployConfigCode` 绑定前端部署配置，并跟踪异步部署状态。
 
 插件通过 `/api/capabilities` 协商管理接口版本。支持 v2 的平台使用 `/api/v2` 和统一 `code/message/data` 响应，旧平台使用原 `/api` 接口。任务 SSE 和断线后的状态查询共同提供进度恢复能力。

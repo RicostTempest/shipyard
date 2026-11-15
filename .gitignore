@@ -12,6 +12,7 @@
 !/docker/
 !/examples/
 !/vscode-quick-deploy/
+!/desktop/
 /docs/*
 !/docs/frontend-platform-refactor-plan.md
 !/docs/vscode-frontend-deploy-plugin-plan.md

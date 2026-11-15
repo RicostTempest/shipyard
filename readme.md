@@ -4,6 +4,15 @@ Shipyard（发布工坊）是基于 Spring Boot 的轻量制品发布平台，�
 
 项目的 Maven 坐标为 `com.windsoft:shipyard-server`，Java 基础包为 `com.windsoft.shipyard`，启动类为 `ShipyardApplication`，构建产物为 `target/shipyard-server.jar`。
 
+## 配套客户端
+
+| 组件 | 源码目录 | 当前版本 | 用途 |
+| --- | --- | --- | --- |
+| Windows 桌面工作台 | `desktop/` | `0.3.0` | 本机项目打包、多发布中心、分支工作树构建与发布跟踪 |
+| VS Code 插件 | `vscode-quick-deploy/` | `0.5.0` | 在编辑器中构建和发布前端制品 |
+
+两个客户端均支持新平台 v2 管理接口和旧版接口协商。桌面端开发、构建与配置导入说明见 `desktop/README.md`，插件安装和项目配置说明见 `vscode-quick-deploy/README.md`。
+
 ## 当前实现概览
 
 - 后端框架：Spring Boot 2.7.15
