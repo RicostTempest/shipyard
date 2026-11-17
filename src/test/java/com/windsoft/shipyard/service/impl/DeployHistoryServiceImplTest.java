@@ -7,6 +7,7 @@ import com.windsoft.shipyard.mapper.DeployConfigMapper;
 import com.windsoft.shipyard.mapper.DeployHistoryMapper;
 import com.windsoft.shipyard.mapper.UploadedFileMapper;
 import com.windsoft.shipyard.service.PlatformRestartLauncher;
+import com.windsoft.shipyard.service.ProjectRuntimeService;
 import com.windsoft.shipyard.service.PlatformUpdateSettingsService;
 import com.windsoft.shipyard.service.frontend.FrontendDeploymentService;
 import org.junit.jupiter.api.BeforeEach;
@@ -153,6 +154,32 @@ class DeployHistoryServiceImplTest {
         command = ReflectionTestUtils.invokeMethod(service, "resolveDeployCommand", config,
                 "app.zip", tempDirectory, tempDirectory, tempDirectory.toString(), "");
         assertEquals("sh start.sh --fixed", command);
+    }
+
+    @Test
+    void successfulScriptOutputIsCapturedWithoutChangingDeploymentResult() throws IOException {
+        ProjectRuntimeService runtime = mock(ProjectRuntimeService.class);
+        ReflectionTestUtils.setField(service, "projectRuntimeService", runtime);
+        Path source = tempDirectory.resolve("application.jar");
+        Files.write(source, "artifact".getBytes(StandardCharsets.UTF_8));
+        DeployConfig config = backendConfig(tempDirectory.resolve("backend"));
+        config.setCommand("echo SHIPYARD_PID=23456");
+        when(uploadedFileMapper.selectById(1L)).thenReturn(backendFile(source));
+        when(deployConfigMapper.selectById(2L)).thenReturn(config);
+        assertEquals(DeployHistory.DeployStatus.SUCCESS.name(), service.createDeployment(1L, 2L).getStatus());
+        verify(runtime).capture(org.mockito.ArgumentMatchers.eq(2L), org.mockito.ArgumentMatchers.contains("SHIPYARD_PID=23456"));
+    }
+
+    @Test
+    void missingScriptInvalidatesRuntimeControlWithoutFailingDeployment() throws IOException {
+        ProjectRuntimeService runtime = mock(ProjectRuntimeService.class);
+        ReflectionTestUtils.setField(service, "projectRuntimeService", runtime);
+        Path source = tempDirectory.resolve("application.jar");
+        Files.write(source, "artifact".getBytes(StandardCharsets.UTF_8));
+        when(uploadedFileMapper.selectById(1L)).thenReturn(backendFile(source));
+        when(deployConfigMapper.selectById(2L)).thenReturn(backendConfig(tempDirectory.resolve("backend")));
+        assertEquals(DeployHistory.DeployStatus.SUCCESS.name(), service.createDeployment(1L, 2L).getStatus());
+        verify(runtime).capture(2L, null);
     }
 
     private UploadedFile backendFile(Path source) {

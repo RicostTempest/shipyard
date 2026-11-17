@@ -12,7 +12,9 @@
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
     <!-- 统一的 Tailwind 配置 -->
-    <script>
+
+
+<script>
         tailwind.config = {
             theme: {
                 extend: {
@@ -313,6 +315,38 @@
             </div>
         </section>
 
+        <section id="file-manager" class="mt-4 bg-white rounded-xl shadow-soft p-4">
+            <div class="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                <div>
+                    <h2 class="text-xl font-bold leading-none text-gray-800">服务器文件</h2>
+                    <p class="mt-2 text-sm leading-5 text-gray-500">浏览服务账号可访问的服务器文件，支持上传、下载、重命名、删除和 UTF-8 文本编辑。</p>
+                </div>
+                <div class="flex w-full max-w-md items-center gap-2">
+                    <input id="file-manager-token" type="password" autocomplete="off" placeholder="可选访问令牌" class="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary">
+                    <button id="file-manager-load" type="button" class="inline-flex items-center rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600"><i class="fa fa-refresh mr-1.5"></i>连接</button>
+                </div>
+            </div>
+            <div class="mb-3 flex flex-col gap-2 lg:flex-row">
+                <select id="file-manager-roots" class="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary">
+                    <option value="">服务器根目录</option>
+                </select>
+                <input id="file-manager-path" type="text" placeholder="输入绝对路径，例如 /opt/app 或 C:\\apps" class="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary">
+                <button id="file-manager-open" type="button" class="inline-flex items-center justify-center rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-50"><i class="fa fa-folder-open mr-1.5"></i>打开</button>
+                <button id="file-manager-up" type="button" class="inline-flex items-center justify-center rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-50"><i class="fa fa-level-up mr-1.5"></i>上级</button>
+                <label class="inline-flex cursor-pointer items-center justify-center rounded-lg border border-primary bg-blue-50 px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-blue-100"><i class="fa fa-upload mr-1.5"></i>上传<input id="file-manager-upload-input" type="file" class="hidden"></label>
+            </div>
+            <div class="mb-3 flex items-center justify-between rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-500">
+                <span id="file-manager-current-path" class="break-all font-mono">尚未连接</span>
+                <span id="file-manager-status" class="ml-3 shrink-0">请输入令牌后连接</span>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-gray-100">
+                <table class="w-full min-w-[760px] table-fixed divide-y divide-gray-200">
+                    <thead><tr class="bg-gray-50/90"><th class="w-[38%] px-3 py-2 text-left text-xs font-medium text-gray-500">名称</th><th class="w-[14%] px-3 py-2 text-right text-xs font-medium text-gray-500">大小</th><th class="w-[20%] px-3 py-2 text-right text-xs font-medium text-gray-500">修改时间</th><th class="w-[28%] px-3 py-2 text-right text-xs font-medium text-gray-500">操作</th></tr></thead>
+                    <tbody id="file-manager-list" class="divide-y divide-gray-100 bg-white"><tr><td colspan="4" class="px-3 py-8 text-center text-sm text-gray-400">连接后显示目录内容</td></tr></tbody>
+                </table>
+            </div>
+        </section>
+
         <!-- 发布配置区域 -->
         <section id="config" class="bg-white rounded-2xl shadow-soft p-5 mb-6">
             <div class="mb-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -391,6 +425,11 @@
                                             th:disabled="${config.latestFileId == null}">
                                         <i class="fa fa-play-circle mr-1"></i>部署
                                     </button>
+                                    <button type="button" th:if="${config.deployType == 'BACKEND' and config.code != 'quick-deploy-platform'}"
+                                            class="runtime-open-btn inline-flex h-7 items-center rounded-md border border-emerald-200 px-2 py-1 text-xs text-emerald-700 hover:bg-emerald-50"
+                                            th:data-config-id="${config.id}" th:data-config-name="${config.name}">
+                                        <i class="fa fa-heartbeat mr-1" aria-hidden="true"></i>运行
+                                    </button>
                                     <button class="edit-config-btn inline-flex h-7 items-center justify-center rounded-md border border-blue-200 px-2 py-1 text-xs text-blue-600 transition-colors hover:border-blue-300 hover:bg-blue-50"
                                             th:data-id="${config.id}">
                                         <i class="fa fa-pencil mr-1"></i>编辑
@@ -453,6 +492,20 @@
             </div>
         </section>
     </main>
+</div>
+
+<!-- 服务器文本编辑模态框 -->
+<div id="file-editor-modal" class="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center hidden">
+    <div class="max-h-[92vh] w-full max-w-5xl rounded-xl bg-white shadow-xl mx-4 fade-in">
+        <div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
+            <div class="min-w-0"><h3 class="text-lg font-bold text-gray-800">编辑文本文件</h3><p id="file-editor-path" class="mt-1 truncate font-mono text-xs text-gray-500"></p></div>
+            <button id="close-file-editor" type="button" class="p-2 text-gray-400 hover:text-gray-600"><i class="fa fa-times"></i></button>
+        </div>
+        <div class="p-5"><textarea id="file-editor-content" class="h-[60vh] w-full resize-y rounded-lg border border-gray-300 bg-gray-950 px-3 py-3 font-mono text-sm leading-6 text-gray-100 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary" spellcheck="false"></textarea>
+            <p class="mt-2 text-xs text-gray-500">仅支持 UTF-8 文本，保存时采用原子替换。大小上限由服务端配置控制。</p>
+            <div class="mt-4 flex justify-end gap-2"><button id="cancel-file-editor" type="button" class="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">取消</button><button id="save-file-editor" type="button" class="rounded-lg bg-primary px-4 py-2 text-sm text-white hover:bg-blue-600">保存</button></div>
+        </div>
+    </div>
 </div>
 
 <!-- 配置统计弹窗 -->
@@ -962,6 +1015,22 @@
     const notificationMessage = document.getElementById('notification-message');
     const closeNotification = document.getElementById('close-notification');
     const themeToggle = document.getElementById('theme-toggle');
+     const fileManagerToken = document.getElementById('file-manager-token');
+     const fileManagerLoad = document.getElementById('file-manager-load');
+     const fileManagerRoots = document.getElementById('file-manager-roots');
+     const fileManagerPath = document.getElementById('file-manager-path');
+     const fileManagerOpen = document.getElementById('file-manager-open');
+     const fileManagerUp = document.getElementById('file-manager-up');
+     const fileManagerUploadInput = document.getElementById('file-manager-upload-input');
+     const fileManagerCurrentPath = document.getElementById('file-manager-current-path');
+     const fileManagerStatus = document.getElementById('file-manager-status');
+     const fileManagerList = document.getElementById('file-manager-list');
+     const fileEditorModal = document.getElementById('file-editor-modal');
+     const fileEditorPath = document.getElementById('file-editor-path');
+     const fileEditorContent = document.getElementById('file-editor-content');
+     const closeFileEditor = document.getElementById('close-file-editor');
+     const cancelFileEditor = document.getElementById('cancel-file-editor');
+     const saveFileEditor = document.getElementById('save-file-editor');
 
     // 褰撳墠缂栬緫鎴栧垹闄ょ殑椤?
     let currentItem = {
@@ -985,6 +1054,9 @@
     const PLATFORM_UPDATE_STORAGE_KEY = 'quickDeployPlatformUpdate';
     const PLATFORM_UPDATE_TIMEOUT_MILLIS = 2 * 60 * 1000;
     const observedAgentReleaseTaskIds = new Set();
+     const FILE_MANAGER_TOKEN_STORAGE_KEY = 'shipyardFileManagerToken';
+     let currentFileManagerPath = '';
+     let currentFileEditorPath = '';
 
     // 鍒濆鍖?
     document.addEventListener('DOMContentLoaded', () => {
@@ -999,6 +1071,9 @@
 
         // 璁剧疆閰嶇疆鐩稿叧浜嬩欢
         setupConfigEvents();
+
+         // 设置服务器文件管理
+         setupFileManager();
 
         // 璁剧疆閮ㄧ讲鐩稿叧浜嬩欢
         setupDeployEvents();
@@ -1016,6 +1091,192 @@
         initDeployChart();
         applyConfigTypePreset('BACKEND', false, false);
     });
+
+    function fileManagerHeaders() {
+        const token = fileManagerToken.value.trim();
+        return token ? {'X-File-Manager-Token': token} : {};
+    }
+
+    async function fileManagerRequest(url, options = {}) {
+        const headers = {...fileManagerHeaders(), ...(options.headers || {})};
+        const response = await fetch(url, {...options, headers});
+        return readApiResponse(response);
+    }
+
+    function setupFileManager() {
+        if (!fileManagerLoad) return;
+        fileManagerToken.value = sessionStorage.getItem(FILE_MANAGER_TOKEN_STORAGE_KEY) || '';
+        fileManagerLoad.addEventListener('click', () => loadFileManagerRoots());
+        fileManagerOpen.addEventListener('click', () => openFileManagerPath(fileManagerPath.value.trim()));
+        fileManagerPath.addEventListener('keydown', event => {
+            if (event.key === 'Enter') openFileManagerPath(fileManagerPath.value.trim());
+        });
+        fileManagerRoots.addEventListener('change', () => openFileManagerPath(fileManagerRoots.value));
+        fileManagerUp.addEventListener('click', () => openFileManagerPath(fileManagerParent(currentFileManagerPath)));
+        fileManagerUploadInput.addEventListener('change', () => {
+            const file = fileManagerUploadInput.files && fileManagerUploadInput.files[0];
+            if (file) uploadManagedFile(file);
+            fileManagerUploadInput.value = '';
+        });
+        fileManagerList.addEventListener('click', event => {
+            const target = event.target.closest('[data-file-manager-action]');
+            if (!target) return;
+            const path = target.dataset.path;
+            const action = target.dataset.fileManagerAction;
+            if (action === 'open') openFileManagerPath(path);
+            if (action === 'edit') editManagedFile(path);
+            if (action === 'download') downloadManagedFile(path);
+            if (action === 'rename') renameManagedFile(path);
+            if (action === 'delete') deleteManagedFile(path);
+        });
+        closeFileEditor.addEventListener('click', closeFileEditorModal);
+        cancelFileEditor.addEventListener('click', closeFileEditorModal);
+        saveFileEditor.addEventListener('click', saveManagedFile);
+    }
+
+    async function loadFileManagerRoots() {
+        sessionStorage.setItem(FILE_MANAGER_TOKEN_STORAGE_KEY, fileManagerToken.value.trim());
+        fileManagerStatus.textContent = '正在读取根目录…';
+        try {
+            const roots = await fileManagerRequest('/api/v2/file-manager/roots');
+            fileManagerRoots.innerHTML = '<option value="">服务器根目录</option>' + roots.map(root => `<option value="${escapeHtml(root.path)}">${escapeHtml(root.path)}</option>`).join('');
+            const firstRoot = roots[0] && roots[0].path;
+            await openFileManagerPath(currentFileManagerPath || firstRoot || '');
+        } catch (error) {
+            fileManagerStatus.textContent = errorText(error);
+            showNotification('文件管理连接失败', errorText(error), 'error');
+        }
+    }
+
+    async function openFileManagerPath(path) {
+        if (!path) return;
+        fileManagerStatus.textContent = '正在读取目录…';
+        try {
+            const entries = await fileManagerRequest(`/api/v2/file-manager/entries?path=${encodeURIComponent(path)}`);
+            currentFileManagerPath = path;
+            fileManagerPath.value = path;
+            fileManagerCurrentPath.textContent = path;
+            fileManagerStatus.textContent = `${entries.length} 个条目`;
+            renderFileManagerEntries(entries);
+        } catch (error) {
+            fileManagerStatus.textContent = errorText(error);
+            showNotification('读取目录失败', errorText(error), 'error');
+        }
+    }
+
+    function renderFileManagerEntries(entries) {
+        if (!entries.length) {
+            fileManagerList.innerHTML = '<tr><td colspan="4" class="px-3 py-8 text-center text-sm text-gray-400">目录为空</td></tr>';
+            return;
+        }
+        fileManagerList.innerHTML = entries.map(entry => {
+            const path = escapeHtml(entry.path || '');
+            const name = escapeHtml(entry.name || '');
+            const icon = entry.directory ? 'fa-folder text-yellow-500' : 'fa-file-o text-gray-500';
+            const openButton = entry.directory ? `<button type="button" data-file-manager-action="open" data-path="${path}" class="text-left font-medium text-primary hover:text-blue-700">${name}</button>` : `<span class="font-medium text-gray-800">${name}</span>`;
+            const editButton = entry.editable ? `<button type="button" data-file-manager-action="edit" data-path="${path}" class="rounded px-2 py-1 text-xs text-primary hover:bg-blue-50">编辑</button>` : '';
+            return `<tr class="hover:bg-gray-50"><td class="max-w-0 px-3 py-2.5"><div class="flex items-center gap-2 truncate"><i class="fa ${icon}"></i>${openButton}</div><p class="mt-1 truncate font-mono text-[11px] text-gray-400" title="${path}">${path}</p></td><td class="px-3 py-2.5 text-right text-xs text-gray-600">${entry.directory ? '目录' : escapeHtml(formatFileSize(entry.size || 0))}</td><td class="px-3 py-2.5 text-right text-xs text-gray-600">${entry.modifiedTime ? escapeHtml(new Date(entry.modifiedTime).toLocaleString('zh-CN', {hour12: false})) : '-'}</td><td class="px-3 py-2.5 text-right"><div class="flex justify-end gap-1">${editButton}<button type="button" data-file-manager-action="download" data-path="${path}" class="rounded px-2 py-1 text-xs text-gray-600 hover:bg-gray-100" ${entry.directory ? 'disabled' : ''}>下载</button><button type="button" data-file-manager-action="rename" data-path="${path}" class="rounded px-2 py-1 text-xs text-gray-600 hover:bg-gray-100">重命名</button><button type="button" data-file-manager-action="delete" data-path="${path}" class="rounded px-2 py-1 text-xs text-danger hover:bg-red-50">删除</button></div></td></tr>`;
+        }).join('');
+    }
+
+    function fileManagerParent(path) {
+        if (!path) return '';
+        if (/^[/\\]+$/.test(path) || /^[A-Za-z]:[/\\]*$/.test(path)) return path;
+        const trimmed = path.replace(/[\\/]+$/, '');
+        const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\\\'));
+        if (index < 0) return trimmed;
+        const parent = trimmed.slice(0, index + 1);
+        return parent || (trimmed.startsWith('/') ? '/' : trimmed);
+    }
+
+    async function uploadManagedFile(file) {
+        if (!currentFileManagerPath) return showNotification('上传失败', '请先打开目标目录', 'error');
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('path', currentFileManagerPath);
+        fileManagerStatus.textContent = `正在上传 ${file.name}…`;
+        try {
+            await fileManagerRequest('/api/v2/file-manager/upload', {method: 'POST', body: formData});
+            showNotification('上传成功', file.name, 'success');
+            await openFileManagerPath(currentFileManagerPath);
+        } catch (error) {
+            fileManagerStatus.textContent = errorText(error);
+            showNotification('上传失败', errorText(error), 'error');
+        }
+    }
+
+    async function downloadManagedFile(path) {
+        try {
+            const response = await fetch(`/api/v2/file-manager/download?path=${encodeURIComponent(path)}`, {headers: fileManagerHeaders()});
+            if (!response.ok) throw new Error('下载失败，请检查令牌和文件权限');
+            const blob = await response.blob();
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = path.split(/[\\/]/).pop() || 'download';
+            link.click();
+            URL.revokeObjectURL(link.href);
+        } catch (error) {
+            showNotification('下载失败', errorText(error), 'error');
+        }
+    }
+
+    async function renameManagedFile(path) {
+        const oldName = path.split(/[\\/]/).pop() || '';
+        const newName = window.prompt('请输入新的文件名', oldName);
+        if (!newName || newName.trim() === oldName) return;
+        try {
+            await fileManagerRequest('/api/v2/file-manager/rename', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path, newName: newName.trim()})});
+            showNotification('重命名成功', newName.trim(), 'success');
+            await openFileManagerPath(currentFileManagerPath);
+        } catch (error) {
+            showNotification('重命名失败', errorText(error), 'error');
+        }
+    }
+
+    async function deleteManagedFile(path) {
+        if (!window.confirm(`确定删除 ${path} 吗？`)) return;
+        try {
+            await fileManagerRequest(`/api/v2/file-manager/entry?path=${encodeURIComponent(path)}`, {method: 'DELETE'});
+            showNotification('删除成功', path, 'success');
+            await openFileManagerPath(currentFileManagerPath);
+        } catch (error) {
+            showNotification('删除失败', errorText(error), 'error');
+        }
+    }
+
+    async function editManagedFile(path) {
+        try {
+            const result = await fileManagerRequest(`/api/v2/file-manager/content?path=${encodeURIComponent(path)}`);
+            currentFileEditorPath = path;
+            fileEditorPath.textContent = path;
+            fileEditorContent.value = result.content || '';
+            fileEditorModal.classList.remove('hidden');
+            fileEditorContent.focus();
+        } catch (error) {
+            showNotification('打开文件失败', errorText(error), 'error');
+        }
+    }
+
+    function closeFileEditorModal() {
+        currentFileEditorPath = '';
+        fileEditorModal.classList.add('hidden');
+        fileEditorContent.value = '';
+    }
+
+    async function saveManagedFile() {
+        if (!currentFileEditorPath) return;
+        saveFileEditor.disabled = true;
+        try {
+            await fileManagerRequest('/api/v2/file-manager/content', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path: currentFileEditorPath, content: fileEditorContent.value})});
+            showNotification('文件已保存', currentFileEditorPath, 'success');
+            closeFileEditorModal();
+            await openFileManagerPath(currentFileManagerPath);
+        } catch (error) {
+            showNotification('保存失败', errorText(error), 'error');
+        } finally {
+            saveFileEditor.disabled = false;
+        }
+    }
 
     // 鍒濆鍖栭儴缃插浘琛?
     function initDeployChart() {
@@ -2664,5 +2925,114 @@
         }
     }
 </script>
+
+<dialog id="runtime-dialog" aria-labelledby="runtime-title" class="w-[min(42rem,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto rounded-xl border border-gray-200 bg-white p-0 shadow-xl backdrop:bg-gray-900/40">
+    <div class="border-b border-gray-100 px-5 py-4 flex items-center justify-between gap-3">
+        <div><h2 id="runtime-title" class="text-lg font-semibold text-gray-900">项目运行管理</h2><p id="runtime-project-name" class="mt-1 text-sm text-gray-500"></p></div>
+        <button id="runtime-close" type="button" class="rounded-lg px-3 py-2 text-gray-500 hover:bg-gray-100" aria-label="关闭运行管理">关闭</button>
+    </div>
+    <div class="space-y-4 p-5">
+        <label class="block text-sm text-gray-700">运行管理令牌<input id="runtime-token" type="password" autocomplete="off" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" placeholder="QUICK_DEPLOY_RUNTIME_TOKEN"><span class="mt-1 block text-xs text-gray-500">仅保留在当前页面内存；关闭页面后清除。不配置令牌时服务端禁用运行管理。</span></label>
+        <div class="rounded-lg border border-gray-200 bg-gray-50 p-3" aria-live="polite" aria-atomic="true">
+            <div class="flex flex-wrap items-center gap-2"><span id="runtime-state" class="font-semibold text-gray-900">尚未读取</span><span id="runtime-health" class="text-sm text-gray-600">健康未知</span></div>
+            <p id="runtime-identity" class="mt-1 break-all font-mono text-xs text-gray-500"></p><p id="runtime-message" class="mt-2 text-sm text-gray-600">输入令牌后点击读取状态。运行中不等于应用健康。</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <button id="runtime-refresh" type="button" class="rounded-md border border-gray-300 px-3 py-2 text-sm hover:bg-gray-50">读取状态 / 健康</button>
+            <button id="runtime-start" type="button" disabled class="rounded-md bg-primary px-3 py-2 text-sm text-white disabled:opacity-40">启动</button>
+            <button id="runtime-stop" type="button" disabled class="rounded-md border border-red-200 px-3 py-2 text-sm text-red-600 disabled:opacity-40">停止</button>
+            <button id="runtime-unbind" type="button" disabled class="rounded-md border border-gray-300 px-3 py-2 text-sm disabled:opacity-40">解除绑定</button>
+        </div>
+        <details class="rounded-lg border border-gray-200 p-3" open>
+            <summary class="cursor-pointer text-sm font-medium text-gray-800">绑定 / 配置健康探针</summary>
+            <form id="runtime-bind-form" class="mt-3 space-y-3">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2"><label class="block text-sm">实例类型<select id="runtime-type" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2"><option value="PROCESS">进程 PID</option><option value="CONTAINER">Docker 容器 ID / 名称</option></select></label><label class="block text-sm">运行实例 ID<input id="runtime-id" required maxlength="128" autocomplete="off" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono" placeholder="PID、容器 ID 或精确名称"></label></div>
+                <label class="block text-sm">独立启动命令（进程模式可选）<textarea id="runtime-command" maxlength="8192" rows="2" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm" placeholder="sh /opt/myapp/start.sh"></textarea><span class="mt-1 block text-xs text-gray-500">不重放部署命令；使用项目的执行器与工作目录。容器启动直接执行 docker start。</span></label>
+                <label class="block text-sm">HTTP 健康地址（可选）<input id="runtime-health-url" type="url" maxlength="2048" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-sm" placeholder="http://127.0.0.1:8080/actuator/health"><span class="mt-1 block text-xs text-gray-500">仅限平台所在主机的 loopback 地址。不填时使用 Docker HEALTHCHECK；进程仅显示存活，健康为未知。</span></label>
+                <button type="submit" class="rounded-md border border-blue-200 px-3 py-2 text-sm text-primary hover:bg-blue-50">验证身份并保存绑定</button>
+            </form>
+        </details>
+        <p class="text-xs leading-relaxed text-gray-500">部署脚本输出单独一行 <code>SHIPYARD_PID=12345</code> 、<code>SHIPYARD_CONTAINER_ID=&lt;容器ID&gt;</code> 或 <code>SHIPYARD_CONTAINER_NAME=my-app</code> 可自动绑定；Docker 返回的完整 64 位 ID 也支持。未识别、多个 ID 或校验失败时禁用启动和停止，不沿用旧实例；部署不受影响。PID 复用或身份无法核实时禁止启停；仅管理平台本机可见实例。</p>
+    </div>
+</dialog>
+
+<script>
+(() => {
+    const dialog = document.getElementById('runtime-dialog');
+    const byId = id => document.getElementById(`runtime-${id}`);
+    const stateNames = {DISABLED: '启停已禁用', UNBOUND: '未绑定', RUNNING: '运行中', STOPPED: '已停止', IDENTITY_MISMATCH: '身份已变化', UNKNOWN: '状态未知'};
+    const healthNames = {HEALTHY: '健康', UNHEALTHY: '不健康', STARTING: '健康检查启动中', UNKNOWN: '健康未知'};
+    let configId = null;
+    let busy = false;
+    let latest = null;
+    let returnFocus = null;
+    let sequence = 0;
+    function render(status) {
+        latest = status;
+        byId('state').textContent = stateNames[status.state] || '状态未知';
+        byId('health').textContent = healthNames[status.health] || status.health || '健康未知';
+        byId('health').className = `text-sm ${status.health === 'HEALTHY' ? 'text-emerald-700' : status.health === 'UNHEALTHY' ? 'text-red-600' : 'text-gray-600'}`;
+        byId('identity').textContent = status.bound ? `${status.type === 'CONTAINER' ? '容器' : '进程'} · ${status.runtimeId}` : '';
+        byId('message').textContent = status.message || '';
+        if (status.bound) { byId('type').value = status.type; byId('id').value = status.runtimeId; }
+        byId('command').value = status.startCommand || '';
+        byId('health-url').value = status.healthUrl || '';
+        buttons();
+    }
+    function buttons() {
+        byId('start').disabled = busy || !latest || !latest.canStart;
+        byId('stop').disabled = busy || !latest || !latest.canStop;
+        byId('unbind').disabled = busy || !latest || !latest.bound;
+        byId('refresh').disabled = busy;
+        byId('bind-form').querySelector('button[type="submit"]').disabled = busy;
+        byId('close').disabled = busy;
+    }
+    async function request(method = 'GET', action = '', body) {
+        if (busy || !configId) return;
+        const token = byId('token').value;
+        if (!token) { byId('message').textContent = '请先填写运行管理令牌'; byId('token').focus(); return; }
+        const ticket = ++sequence;
+        const activeId = configId;
+        busy = true; buttons();
+        byId('message').textContent = method === 'GET' ? '正在读取实例与健康状态…' : '操作执行中，请勿重复操作…';
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 65000);
+        try {
+            const response = await fetch(`/api/v2/configs/${encodeURIComponent(activeId)}/runtime${action}`, {
+                method, headers: {'Content-Type': 'application/json', 'X-Runtime-Token': token},
+                body: body ? JSON.stringify(body) : undefined, signal: controller.signal
+            });
+            const result = await response.json();
+            if (ticket !== sequence || activeId !== configId) return;
+            if (!response.ok || result.code !== 0) throw new Error(result.message || '运行管理请求失败');
+            render(result.data || {state: 'UNBOUND', health: 'UNKNOWN', bound: false, message: '已解除绑定；未停止实例'});
+        } catch (error) {
+            latest = null;
+            byId('state').textContent = '状态未确认';
+            byId('health').textContent = '健康未知';
+            byId('message').textContent = error.name === 'AbortError' ? '请求超时，结果未知；请读取状态，勿重复启动' : error.message;
+        } finally { clearTimeout(timer); busy = false; buttons(); }
+    }
+    document.querySelectorAll('.runtime-open-btn').forEach(button => button.addEventListener('click', () => {
+        returnFocus = button; configId = button.dataset.configId; latest = null;
+        byId('project-name').textContent = button.dataset.configName || '';
+        byId('id').value = ''; byId('command').value = ''; byId('health-url').value = '';
+        render({state: 'UNKNOWN', health: 'UNKNOWN', bound: false, message: '输入令牌后点击读取状态；运行中不等于健康'});
+        dialog.showModal(); byId('token').value ? request() : byId('token').focus();
+    }));
+    byId('refresh').addEventListener('click', () => request());
+    byId('start').addEventListener('click', () => { if (confirm('确认启动此项目的绑定实例？进程模式将执行独立启动命令。')) request('POST', '/start'); });
+    byId('stop').addEventListener('click', () => { if (confirm('确认停止当前绑定实例？服务将暂时不可用，不会删除部署文件。')) request('POST', '/stop'); });
+    byId('unbind').addEventListener('click', () => { if (confirm('仅解除此项目与实例的绑定，不会停止实例。是否继续？')) request('DELETE'); });
+    byId('bind-form').addEventListener('submit', event => {
+        event.preventDefault();
+        request('PUT', '', {type: byId('type').value, runtimeId: byId('id').value.trim(), startCommand: byId('command').value.trim(), healthUrl: byId('health-url').value.trim()});
+    });
+    byId('close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener('close', () => { if (returnFocus) returnFocus.focus(); });
+})();
+</script>
+
 </body>
 </html>

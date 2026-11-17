@@ -46,6 +46,7 @@ import java.util.function.Consumer;
 @Slf4j
 @Service
 public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, DeployHistory> implements DeployHistoryService {
+    private static final String BACKEND_TYPE = "BACKEND";
 
     private static final String JAVA_LAUNCH_PREFIX = "java -jar ";
     private static final String LINE_SEPARATOR = "\n";
@@ -60,6 +61,9 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
     private final FrontendDeploymentService frontendDeploymentService;
     private final DeploymentRecordPersistenceService deploymentRecordPersistenceService;
     private final PlatformRestartLauncher platformRestartLauncher;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.windsoft.shipyard.service.ProjectRuntimeService projectRuntimeService;
 
     /**
      * 创建部署历史与执行服务。
@@ -441,6 +445,9 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
                                       String emptyCommandMessage) {
         String command = resolveDeployCommand(config, fileName, sourceFile, deployedTarget, workingDirectory, deploymentArgs);
         if (command.isEmpty()) {
+            if (projectRuntimeService != null && BACKEND_TYPE.equals(config.getDeployType())) {
+                projectRuntimeService.capture(config.getId(), null);
+            }
             appendHistoryLog(history, emptyCommandMessage);
             publishOutput(outputListener, emptyCommandMessage);
             return;
@@ -458,6 +465,9 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
                     sanitizeCommandOutput(commandResult.getOutput()),
                     commandResult.getException()
             );
+        }
+        if (projectRuntimeService != null && BACKEND_TYPE.equals(config.getDeployType())) {
+            projectRuntimeService.capture(config.getId(), commandResult.getOutput());
         }
     }
 

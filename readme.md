@@ -86,6 +86,7 @@ src/main/java/com/windsoft/shipyard/
 - SQLite 数据库：`${QUICK_DEPLOY_DB_PATH}`；未配置时兼容使用 `${user.dir}/db/deploy.db`
 - 上传目录：`${QUICK_DEPLOY_UPLOAD_DIR}`；未配置时兼容使用 `${user.dir}/uploads`
 - 文件上传大小限制：`500MB`
+- 文件管理文本编辑上限：默认 `2MB`
 - 每个部署配置的制品保留数量：`5`
 - 部署历史展示数量：`10`
 
@@ -133,6 +134,8 @@ java -jar shipyard-server.jar
 http://localhost:8210
 ```
 
+网络端口只需要放行应用实际监听的端口。直接运行 JAR 时默认是 `8210`。Linux all-in-one 示例通过 Nginx 使用 `8088`，同时把 Spring Boot 直连端口映射为 `18210`。文件管理不会额外监听端口，经过 Nginx 时仍使用同一个 `/api/` 入口。Nginx 配置已将上传请求体上限设为 `500MB`，并将代理读写超时设为 `600s`。云主机还需要在安全组和系统防火墙中放行实际对外端口。
+
 ## 使用说明
 
 ### 1. 上传文件
@@ -158,7 +161,13 @@ http://localhost:8210
 
 系统可根据 `filePattern` 自动推荐匹配的配置。
 
-### 3. 执行部署
+### 3. 管理服务器文件
+
+首页的“服务器文件”区域可以浏览服务账号可访问的文件系统根目录，支持上传、下载、重命名、删除和 UTF-8 文本编辑。删除操作只允许删除文件或空目录，文本编辑默认限制为 `2MB`。服务进程必须具备目标目录的读写权限。
+
+文件管理接口位于 `/api/v2/file-manager`。默认令牌为空，接口不要求令牌。生产环境建议设置 `QUICK_DEPLOY_FILE_MANAGER_TOKEN`，浏览器页面会在会话内携带 `X-File-Manager-Token` 请求头。也可以通过 `QUICK_DEPLOY_FILE_MANAGER_TEXT_MAX_BYTES` 调整文本编辑大小上限。
+
+### 4. 执行部署
 
 后端部署会：
 
@@ -203,6 +212,14 @@ http://localhost:8210
 | POST | `/api/v2/files` | multipart 的 `file` 和可选 `configId`，返回制品响应 |
 | POST | `/api/v2/frontend/files` | multipart 的 `file` 与 `deployConfigCode`，返回前端制品响应 |
 | DELETE | `/api/v2/files/{id}` | 无数据成功响应 |
+| GET | `/api/v2/file-manager/roots` | 文件系统根目录 |
+| GET | `/api/v2/file-manager/entries?path=...` | 目录条目列表 |
+| GET | `/api/v2/file-manager/content?path=...` | UTF-8 文本内容 |
+| PUT | `/api/v2/file-manager/content` | JSON 的 `path`、`content`，保存文本 |
+| POST | `/api/v2/file-manager/upload` | multipart 的 `path`、`file` |
+| GET | `/api/v2/file-manager/download?path=...` | 下载文件流 |
+| POST | `/api/v2/file-manager/rename` | JSON 的 `path`、`newName` |
+| DELETE | `/api/v2/file-manager/entry?path=...` | 删除文件或空目录 |
 | POST | `/api/v2/deploy` | JSON 的 `fileId`、`configId`，返回同步部署历史 |
 | POST | `/api/v2/deploy/async` | JSON 的 `fileId`、`configId`，返回异步任务 |
 | POST | `/api/v2/frontend/deploy/async` | JSON 的 `fileId`、`deployConfigCode`，返回前端异步任务 |
@@ -312,6 +329,17 @@ sh /home/ktwork/java/bin/start-jdk17.sh shipyard-server /home/ktwork/java/source
 - `uploaded_file`：上传文件
 - `deploy_history`：部署历史
 - `deployment_task`：可断线查询的异步部署任务
+
+## 项目运行管理
+
+- 后端项目列表的“运行”入口支持绑定实例、读取状态/健康、启动和停止；平台自身更新配置不开放此功能。
+- 设置 `QUICK_DEPLOY_RUNTIME_TOKEN` 后重启生效；页面输入同一令牌（仅当前页面内存保存）。未配置令牌时管理接口禁用。
+- 成功部署的脚本可单独输出 `SHIPYARD_PID=12345`、`SHIPYARD_CONTAINER_ID=<ID>` 或 `SHIPYARD_CONTAINER_NAME=my-app`。Docker 的完整 64 位 ID 输出也支持；普通日志数字不作为 PID。
+- **未识别到唯一标识、实例校验失败或出现多个标识时，启动/停止均禁用，不沿用旧绑定；不影响部署结果。** 验证新绑定或再次部署成功识别后恢复。也可手动绑定已验证的 PID/容器名称。
+- 绑定保存在 `QUICK_DEPLOY_RUNTIME_STORE` 指定文件，默认 `db/project-runtime.json`；部署时应使用固定可写路径并保留该文件，不修改现有 SQLite 表结构。
+- 容器名称会解析为完整 ID 后保存，启停前核对身份，不按名称批量停止。Docker CLI/daemon 需在平台进程内可用且有权限；仅管理同一运行环境可见的实例，容器内 PID 不等于宿主机 PID。
+- 进程重新启动必须另配独立启动命令，不会重放部署命令；启动脚本应输出新 PID，并重定向后台标准输入输出。启动结果不明确会禁用启停，避免重复启动。
+- 健康读取优先使用可选的本机 loopback HTTP 地址，否则使用 Docker HEALTHCHECK；单纯进程存活不代表应用健康。未配健康探针时显示健康未知，不跟随 HTTP 跳转。
 
 ## 已知行为与限制
 

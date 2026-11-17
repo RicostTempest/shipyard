@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 let stored: WorkbenchState;
+let sharedJobs: Record<string, any> = {};
 let configs: (baseUrl: string) => Promise<DeployConfig[]>;
 let saveConfig: (config: DeployConfig) => Promise<DeployConfig>;
 const cloudProject = (name = "项目 A"): DeployConfig => ({
@@ -97,9 +98,27 @@ beforeEach(() => {
     cloudProject(baseUrl.includes("b:") ? "项目 B" : "项目 A"),
   ];
   saveConfig = async (config) => config;
+  sharedJobs = {};
   native.invoke.mockReset();
   native.invoke.mockImplementation(
     async (command: string, args: Record<string, unknown>) => {
+      if (command === "get_mcp_status" || command === "configure_mcp")
+        return { enabled: args?.enabled ?? false, running: args?.enabled ?? false, port: args?.port ?? 18210, url: "http://127.0.0.1:18210/mcp", codexConfig: "[mcp_servers.shipyard]" };
+      if (command === "register_codex") return "已登记 shipyard MCP";
+      if (command === "get_release") return sharedJobs[args.releaseId as string];
+      if (command === "start_release") {
+        const request = args.request as any;
+        const project = stored.projects.find((p) => p.id === request.projectId)!;
+        const center = stored.centers.find((c) => c.id === request.centerId)!;
+        const id = `mcp-${crypto.randomUUID()}`;
+        const job = { id, projectId: project.id, projectName: project.name, centerId: center.id,
+          centerName: center.name, baseUrl: center.baseUrl, createdAt: new Date().toISOString(),
+          phase: "deploy", state: "SUCCESS", message: "发布完成", taskId: "task-a",
+          artifact: { projectId: project.id, artifactName: project.artifactName, artifactPath: `D:/artifacts/${project.artifactName}`, sha256: "a".repeat(64), zipBytes: 1024, fileCount: 1 } };
+        sharedJobs[id] = job;
+        stored.releases.unshift({ ...job, artifactName: project.artifactName });
+        return structuredClone(job);
+      }
       if (command === "list_git_branches") return ["main", "release/test"];
       if (command === "get_worktree_directory") return stored.worktreeRoot || "D:/workbench/worktrees";
       if (command === "load_state") return structuredClone(stored);
@@ -318,53 +337,7 @@ function seedReadyProject() {
   ];
 }
 
-test("deployment arguments belong to each center binding and never affect packaging", async () => {
-  seedReadyProject();
-  await start();
-  click('[data-edit-project="local"]');
-  input(
-    "deployment-template-center-b",
-    '--project {{PROJECT}} --port {{PORT}} --package "{deployFilePath}" --mount {{MOUNT}} -- python main.py all',
-  );
-  click('[data-parse-binding="center-b"]');
-  input("deployment-variable-center-b-PROJECT", "omni-knowledge");
-  input("deployment-variable-center-b-PORT", "18120");
-  input(
-    "deployment-variable-center-b-MOUNT",
-    "/server path/fonts:/etc/fonts:ro",
-  );
-  expect(
-    document.querySelector('[data-deployment-preview="center-b"]')?.textContent,
-  ).toContain("-- python main.py all");
-  submit();
-  await vi.waitFor(() => expect(document.querySelector("dialog")).toBeNull());
-  expect(stored.projects[0].bindings?.[1].deploymentParameterValues).toEqual({
-    PROJECT: "omni-knowledge",
-    PORT: "18120",
-    MOUNT: "/server path/fonts:/etc/fonts:ro",
-  });
-  expect(stored.projects[0].bindings?.[0].deploymentArgumentTemplate).toBe("");
-  expect(document.querySelector('[data-action="open-parameters"]')).toBeNull();
-  expect(document.querySelector("[data-build-target]")).toBeNull();
-  click('[data-release-center="center-a"]');
-  await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
-  const build = native.invoke.mock.calls.find(
-    ([command]) => command === "run_packaging",
-  )!;
-  expect(build[1].options).toBeUndefined();
-  click('[data-release-center="center-b"]');
-  await vi.waitFor(() => expect(stored.releases).toHaveLength(2));
-  const uploads = native.invoke.mock.calls.filter(
-    ([command]) => command === "release_artifact",
-  );
-  expect(uploads[0][1].deploymentArgs).toBe("");
-  expect(uploads[1][1]).toMatchObject({
-    baseUrl: "http://b:8210",
-    deployConfig: "portal-prod",
-    deploymentArgs:
-      "--project omni-knowledge --port 18120 --package \"{deployFilePath}\" --mount '/server path/fonts:/etc/fonts:ro' -- python main.py all",
-  });
-});
+
 
 test("old single-center configuration renders as a card and remains editable", async () => {
   seedReadyProject();
@@ -392,41 +365,11 @@ test("missing deployment variables block the pipeline before packaging", async (
   expect(native.invoke.mock.calls.some(([command]) => command === "run_packaging" || command === "release_artifact")).toBe(false);
 });
 
-test("each push packages again and sends the current artifact checksum", async () => {
-  seedReadyProject(); await start();
-  expect(document.querySelector("[data-build-project]")).toBeNull();
-  expect(document.querySelector(".project-paths")).toBeNull();
-  expect(document.querySelector(".artifact")).toBeNull();
-  click('[data-release-center="center-a"]'); await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
-  click('[data-edit-project="local"]'); input("deployment-template-center-a", "--port 18120 -- python main.py all"); submit();
-  await vi.waitFor(() => expect(document.querySelector("dialog")).toBeNull());
-  click('[data-release-center="center-a"]'); await vi.waitFor(() => expect(stored.releases).toHaveLength(2));
-  expect(native.invoke.mock.calls.filter(([command]) => command === "run_packaging")).toHaveLength(2);
-  const uploads=native.invoke.mock.calls.filter(([command])=>command==="release_artifact");
-  expect(uploads[1][1]).toMatchObject({deploymentArgs:"--port 18120 -- python main.py all",expectedSha256:"a".repeat(64),expectedSize:1024});
-});
 
-test("a failed rebuild never uploads a previous successful artifact", async () => {
-  seedReadyProject(); await start();
-  click('[data-release-center="center-a"]'); await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
-  const base=native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async(command,args)=>{if(command==="run_packaging")throw new Error("制品声明不一致");return base(command,args)});
-  click('[data-release-center="center-a"]');
-  await vi.waitFor(()=>expect(document.querySelector(".release-status-tooltip")?.textContent).toContain("制品声明不一致"));
-  expect(native.invoke.mock.calls.filter(([command])=>command==="release_artifact")).toHaveLength(1);
-});
 
-test("the upload waits until packaging completes and prevents duplicate pushes", async () => {
-  seedReadyProject(); const pending=deferred<unknown>(); const base=native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async(command,args)=>command==="run_packaging"?pending.promise:base(command,args));
-  await start(); click('[data-release-center="center-a"]');
-  expect(document.querySelector<HTMLButtonElement>('[data-release-center="center-b"]')?.disabled).toBe(true);
-  expect(native.invoke.mock.calls.some(([command])=>command==="release_artifact")).toBe(false);
-  pending.resolve({projectId:"local",artifactName:"portal.zip",artifactPath:"D:/artifacts/portal.zip",sha256:"b".repeat(64),zipBytes:123,fileCount:1});
-  await vi.waitFor(()=>expect(stored.releases).toHaveLength(1));
-  const commands=native.invoke.mock.calls.map(([command])=>command);
-  expect(commands.indexOf("run_packaging")).toBeLessThan(commands.indexOf("release_artifact"));
-});
+
+
+
 
 test("branch source settings persist and are passed to packaging", async () => {
   seedReadyProject(); await start(); click('[data-edit-project="local"]');
@@ -442,7 +385,7 @@ test("branch source settings persist and are passed to packaging", async () => {
   input("branch", "main");
   document.querySelector('#branch-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await vi.waitFor(()=>expect(stored.releases).toHaveLength(1));
-  expect(native.invoke.mock.calls.find(([command])=>command==="run_packaging")![1].project).toMatchObject({sourceMode:"branch",worktreeEnabled:true,gitBranch:"main"});
+  expect(native.invoke.mock.calls.find(([command])=>command==="start_release")![1].request).toMatchObject({projectId:"local",branch:"main"});
 });
 
 
@@ -457,11 +400,10 @@ test("legacy command is editable and the saved project command is used without a
   await vi.waitFor(() => expect(document.querySelector("dialog")).toBeNull());
   expect(stored.projects[0].buildCommand).toBe(command);
   click('[data-release-center="center-a"]');
-  await vi.waitFor(() => expect(native.invoke.mock.calls.some(([name]) => name === "run_packaging")).toBe(true));
-  const args = native.invoke.mock.calls.find(([name]) => name === "run_packaging")![1];
-  expect(args.project.buildCommand).toBe(command);
-  expect(args.script.command).toBe(command);
-  expect(args.script.filePath).toBeUndefined();
+  await vi.waitFor(() => expect(native.invoke.mock.calls.some(([name]) => name === "start_release")).toBe(true));
+  const args = native.invoke.mock.calls.find(([name]) => name === "start_release")![1];
+  expect(args.request).toMatchObject({ projectId: "local", centerId: "center-a" });
+  expect(args.request).not.toHaveProperty("command");
   await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
 });
 
@@ -494,87 +436,11 @@ test("double clicking a card opens project settings and double clicking a push b
   expect(native.invoke.mock.calls.some(([command]) => command === "run_packaging")).toBe(false);
 });
 
-test("progress window receives real packaging stages and logs, then advances through upload and server output", async () => {
-  seedReadyProject();
-  const build = deferred<unknown>();
-  const upload = deferred<unknown>();
-  const task = deferred<unknown>();
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async (command, args) => {
-    if (command === "run_packaging") return build.promise;
-    if (command === "release_artifact") return upload.promise;
-    if (command === "stream_deployment_events") throw new Error("日志连接中断");
-    if (command === "get_deployment_task") return task.promise;
-    return base(command, args);
-  });
-  await start();
-  click('[data-release-center="center-a"]');
-  expect(document.querySelector(".release-dialog[open]")).not.toBeNull();
-  expect(document.querySelector('[data-release-stage="prepare"]')?.classList.contains("active")).toBe(true);
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "build" } });
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stdout", line: "frontend build passed" } });
-  expect(document.querySelector(".release-console")!.textContent).toContain("frontend build passed");
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "verify" } });
-  expect(document.querySelector('[data-release-stage="verify"]')?.getAttribute("aria-current")).toBe("step");
-  expect(native.invoke.mock.calls.some(([command]) => command === "release_artifact")).toBe(false);
-  build.resolve({ projectId: "local", artifactName: "portal.zip", artifactPath: "D:/artifacts/portal.zip", sha256: "c".repeat(64), zipBytes: 123, fileCount: 1 });
-  await vi.waitFor(() => expect(document.querySelector('[data-release-stage="upload"]')?.classList.contains("active")).toBe(true));
-  upload.resolve({ taskId: "task-a", state: "RUNNING", progress: 10, message: "开始部署", completed: false });
-  await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
-  await vi.waitFor(() => expect(document.querySelector(".release-log-note")?.textContent).toContain("服务端日志连接中断"));
-  const releaseId = stored.releases[0].id;
-  native.listeners.get("deployment-event")!({ payload: { releaseId, kind: "log", data: { line: "container started" } } });
-  native.listeners.get("deployment-event")!({ payload: { releaseId, kind: "progress", data: { taskId: "task-a", state: "RUNNING", progress: 65, message: "正在启动服务", completed: false } } });
-  expect(document.querySelector(".release-console")!.textContent).toContain("container started");
-  expect(document.querySelector<HTMLProgressElement>("#server-progress")!.value).toBe(65);
-  task.resolve({ taskId: "task-a", state: "SUCCESS", progress: 100, message: "服务启动完成", completed: true });
-  await vi.waitFor(() => expect(document.querySelector(".release-summary.complete")?.textContent).toContain("服务启动完成"));
-  expect(document.querySelectorAll(".release-stages .done")).toHaveLength(5);
-  expect(document.querySelector(".release-log-note")?.textContent).not.toContain("服务端日志连接中断");
-});
 
-test("closing progress keeps packaging active, reopening preserves logs and reports the failed stage", async () => {
-  seedReadyProject();
-  const pending = deferred<unknown>();
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async (command, args) => command === "run_packaging" ? pending.promise : base(command, args));
-  await start();
-  click('[data-release-center="center-a"]');
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "verify" } });
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stderr", line: "checking artifact" } });
-  click('[aria-label="关闭发布进度"]');
-  expect(document.querySelector(".release-dialog")).toBeNull();
-  expect(document.querySelector(".release-status-label")?.textContent).toBe("3/5 校验制品");
-  expect(document.querySelector(".release-status-track")?.getAttribute("aria-valuenow")).toBe("40");
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "build" } });
-  expect(document.querySelector(".release-status-label")?.textContent).toBe("2/5 执行打包");
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "verify" } });
-  expect(document.querySelector<HTMLButtonElement>('[data-release-center="center-a"]')!.disabled).toBe(true);
-  click("[data-open-progress]");
-  expect(document.querySelector(".release-console")!.textContent).toContain("checking artifact");
-  pending.resolve(Promise.reject(new Error("SHA-256 不一致")));
-  await vi.waitFor(() => expect(document.querySelector(".release-summary.error")?.textContent).toContain("SHA-256 不一致"));
-  expect(document.querySelector('[data-release-stage="verify"]')?.classList.contains("failed")).toBe(true);
-  expect(native.invoke.mock.calls.some(([command]) => command === "release_artifact")).toBe(false);
-});
 
-test("a server status query failure is shown as unknown and allows tracking again", async () => {
-  seedReadyProject();
-  let failing = true;
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async (command, args) => {
-    if (command === "release_artifact") return { taskId: "task-a", state: "RUNNING", progress: 20, completed: false, message: "开始部署" };
-    if (command === "get_deployment_task" && failing) throw new Error("连接超时");
-    return base(command, args);
-  });
-  await start();
-  click('[data-release-center="center-a"]');
-  await vi.waitFor(() => expect(document.querySelector(".release-summary.uncertain")?.textContent).toContain("状态跟踪中断"));
-  expect(document.querySelector(".release-summary.error")).toBeNull();
-  failing = false;
-  click('[data-action="retry-tracking"]');
-  await vi.waitFor(() => expect(document.querySelector(".release-summary.complete")?.textContent).toContain("发布完成"));
-});
+
+
+
 
 
 test("idle release status is always present and opens details without starting a build", async () => {
@@ -603,53 +469,12 @@ test("successful status remains clickable after closing details and reopening th
   await start();
   expect(document.querySelector(".card-release-status.success")).not.toBeNull();
   click("[data-open-progress]");
-  expect(document.querySelector(".release-console")?.textContent).toContain("[历史记录]");
-  expect(document.querySelector(".release-console")?.textContent).toContain("上次应用会话");
+  expect(document.querySelector(".release-console")?.textContent).toContain("发布完成");
 });
 
-test("an error is attached to the status tooltip and can open the original failed-stage logs", async () => {
-  seedReadyProject();
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async (command, args) => {
-    if (command === "run_packaging") throw new Error('SHA-256 不一致 <script>alert(1)</script>');
-    return base(command, args);
-  });
-  await start();
-  click('[data-release-center="center-a"]');
-  await vi.waitFor(() => expect(document.querySelector(".card-release-status.failed")).not.toBeNull());
-  click('[data-action="close-progress"]');
-  const button = document.querySelector<HTMLButtonElement>("[data-open-progress]")!;
-  const hint = document.getElementById(button.getAttribute("aria-describedby")!);
-  expect(hint?.getAttribute("role")).toBe("tooltip");
-  expect(hint?.textContent).toContain('SHA-256 不一致 <script>alert(1)</script>');
-  expect(hint?.querySelector("script")).toBeNull();
-  button.click();
-  expect(document.querySelector('[data-release-stage="prepare"]')?.classList.contains("failed")).toBe(true);
-  expect(document.querySelector(".release-console")?.textContent).toContain("SHA-256 不一致");
-});
 
-test("center buttons show only the name with a send icon and retain their scroll position during stage updates", async () => {
-  seedReadyProject();
-  stored.centers = Array.from({ length: 8 }, (_, index) => ({ id: `center-${index}`, name: `中心 ${index + 1}`, baseUrl: `http://center-${index}:8210`, production: false }));
-  stored.projects[0].bindings = stored.centers.map((center) => ({ centerId: center.id, deployConfigCode: "portal", baseCommand: "", arguments: "" }));
-  const pending = deferred<unknown>();
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(async (command, args) => command === "run_packaging" ? pending.promise : base(command, args));
-  await start();
-  const buttons = [...document.querySelectorAll<HTMLButtonElement>("[data-release-center]")];
-  expect(buttons).toHaveLength(8);
-  expect(buttons[0].textContent).toBe("中心 1");
-  expect(buttons[0].getAttribute("aria-label")).toBe("本地打包发布到 中心 1");
-  expect(buttons[0].querySelector("svg.lucide-send")).not.toBeNull();
-  click('[data-release-center="center-0"]');
-  click('[data-action="close-progress"]');
-  document.querySelector<HTMLElement>("[data-target-project]")!.scrollTop = 40;
-  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "build" } });
-  expect(document.querySelector<HTMLElement>("[data-target-project]")!.scrollTop).toBe(40);
-  expect(document.querySelector(".release-status-label")?.textContent).toBe("2/5 执行打包");
-  pending.resolve(Promise.reject(new Error("模拟中止")));
-  await vi.waitFor(() => expect(document.querySelector(".card-release-status.failed")).not.toBeNull());
-});
+
+
 
 function worktreeProject(branch = "release/test") {
   seedReadyProject(); Object.assign(stored.projects[0], { worktreeEnabled: true, sourceMode: "branch", gitRemote: "origin", gitBranch: branch });
@@ -665,8 +490,8 @@ test("worktree double click publishes once to clicked center without delayed pic
   await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
   await new Promise((resolve) => setTimeout(resolve, 550));
   expect(document.querySelector("#branch-form")).toBeNull();
-  expect(native.invoke.mock.calls.filter(([name]) => name === "run_packaging")).toHaveLength(1);
-  expect(native.invoke.mock.calls.find(([name]) => name === "release_artifact")![1].baseUrl).toBe("http://b:8210");
+  expect(native.invoke.mock.calls.filter(([name]) => name === "start_release")).toHaveLength(1);
+  expect(native.invoke.mock.calls.find(([name]) => name === "start_release")![1].request.centerId).toBe("center-b");
   expect(stored.projects[0].gitBranch).toBe("release/test");
 });
 test("worktree double click without history opens picker and cancel does not build", async () => {
@@ -683,7 +508,7 @@ test("switching to local cancels pending branch selection and publishes local sn
   await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
   await new Promise((resolve) => setTimeout(resolve, 550));
   expect(document.querySelector("#branch-form")).toBeNull();
-  expect(native.invoke.mock.calls.find(([name]) => name === "run_packaging")![1].project.sourceMode).toBe("local");
+  expect(native.invoke.mock.calls.find(([name]) => name === "start_release")![1].request.branch).toBeUndefined();
   expect(stored.projects[0].gitBranch).toBe("release/test");
 });
 test("closing picker ignores late remote responses", async () => {
@@ -706,12 +531,66 @@ test("managed directory is saved without losing project or center settings", asy
   expect(stored.projects).toHaveLength(1); expect(stored.centers).toHaveLength(2);
 });
 
-test("a failed remote-branch build does not upload or fall back to local source", async () => {
-  worktreeProject(); const original = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation((name, args) => name === "run_packaging" ? Promise.reject("受保护工作区存在修改，拒绝发布") : original(name, args));
-  await start(); doublePush();
-  await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("拒绝发布"));
-  expect(native.invoke.mock.calls.filter(([name]) => name === "run_packaging")).toHaveLength(1);
-  expect(native.invoke.mock.calls.some(([name]) => name === "release_artifact")).toBe(false);
-  expect(native.invoke.mock.calls.find(([name]) => name === "run_packaging")![1].project.sourceMode).toBe("branch");
+
+
+function emitJob(changes: Record<string, unknown> = {}) {
+  const job = { id: "mcp-external", projectId: "local", projectName: "门户", centerId: "center-a", centerName: "中心 A",
+    baseUrl: "http://a:8210", createdAt: new Date().toISOString(), state: "RUNNING", phase: "prepare", message: "准备代码", ...changes };
+  sharedJobs[job.id] = job;
+  native.listeners.get("release-job")!({ payload: job });
+  return job;
+}
+test("MCP jobs appear on the project card and share progress and failure logs", async () => {
+  seedReadyProject(); await start();
+  emitJob();
+  expect(document.querySelector<HTMLButtonElement>('[data-release-center="center-a"]')!.disabled).toBe(true);
+  click("[data-open-progress]");
+  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stage", line: "verify" } });
+  native.listeners.get("build-log")!({ payload: { projectId: "local", stream: "stderr", line: "SHA-256 不一致 <script>" } });
+  emitJob({ phase: "verify", state: "FAILED", message: "制品校验失败" });
+  expect(document.querySelector('[data-release-stage="verify"]')?.classList.contains("failed")).toBe(true);
+  expect(document.querySelector(".release-console")?.textContent).toContain("SHA-256 不一致 <script>");
+  expect(document.querySelector(".release-console script")).toBeNull();
+  expect(native.invoke.mock.calls.some(([name]) => name === "run_packaging" || name === "release_artifact")).toBe(false);
+});
+test("closing shared progress keeps the task and server progress can finish it", async () => {
+  seedReadyProject(); await start(); emitJob({ phase: "build" }); click("[data-open-progress]");
+  click('[data-action="close-progress"]');
+  emitJob({ phase: "upload", message: "上传制品" });
+  expect(document.querySelector(".release-status-label")?.textContent).toContain("上传制品");
+  click("[data-open-progress]");
+  emitJob({ phase: "deploy", taskId: "server-1", serverProgress: 65, message: "正在部署" });
+  expect(document.querySelector<HTMLProgressElement>("#server-progress")!.value).toBe(65);
+  emitJob({ phase: "deploy", state: "SUCCESS", serverProgress: 100, message: "服务启动完成" });
+  expect(document.querySelectorAll(".release-stages .done")).toHaveLength(5);
+  expect(document.querySelector(".release-summary.complete")?.textContent).toContain("服务启动完成");
+});
+test("UI sends only configured IDs and a distinct idempotency key for each push", async () => {
+  seedReadyProject(); await start(); click('[data-release-center="center-a"]');
+  await vi.waitFor(() => expect(stored.releases).toHaveLength(1));
+  await vi.waitFor(() => expect(document.querySelector('[data-action="close-progress"]')).not.toBeNull());
+  click('[data-action="close-progress"]'); click('[data-release-center="center-b"]');
+  await vi.waitFor(() => expect(stored.releases).toHaveLength(2));
+  const requests = native.invoke.mock.calls.filter(([name]) => name === "start_release").map(([, args]) => args.request);
+  expect(requests).toHaveLength(2); expect(requests[0].requestId).not.toBe(requests[1].requestId);
+  expect(requests[1]).toMatchObject({ projectId: "local", centerId: "center-b", confirmProduction: false });
+  expect(requests[0]).not.toHaveProperty("baseUrl"); expect(requests[0]).not.toHaveProperty("command");
+});
+test("uncertain MCP results keep the original task blocked and refresh without another release", async () => {
+  seedReadyProject(); await start(); const job = emitJob({ phase: "upload", state: "UNKNOWN", message: "中心受理结果待核实" });
+  click("[data-open-progress]"); expect(document.querySelector(".release-summary.uncertain")).not.toBeNull();
+  sharedJobs[job.id] = { ...job, state: "SUCCESS", phase: "deploy", message: "核实成功" };
+  click('[data-action="retry-tracking"]');
+  await vi.waitFor(() => expect(document.querySelector(".release-summary.complete")).not.toBeNull());
+  expect(native.invoke.mock.calls.some(([name]) => name === "start_release")).toBe(false);
+});
+test("MCP settings can enable the endpoint and register Codex", async () => {
+  await start(); click('[aria-label="打开设置"]'); click('[data-view="mcp"]');
+  await vi.waitFor(() => expect(document.querySelector(".mcp-status")?.textContent).toContain("服务未启动"));
+  click('[name="mcpEnabled"]'); input("mcpPort", "18211");
+  document.querySelector("#mcp-settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(document.querySelector(".mcp-status")?.textContent).toContain("服务已启动"));
+  expect(native.invoke.mock.calls.find(([name]) => name === "configure_mcp")![1]).toEqual({ enabled: true, port: 18211 });
+  click('[data-action="register-codex"]');
+  await vi.waitFor(() => expect(native.invoke.mock.calls.some(([name]) => name === "register_codex")).toBe(true));
 });

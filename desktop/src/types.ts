@@ -96,8 +96,19 @@ export interface BuildLog {
   line: string;
   stream: string;
 }
-export type View = "workspace" | "cloud" | "scripts" | "centers" | "projects" | "worktrees";
+export type View = "workspace" | "cloud" | "scripts" | "centers" | "projects" | "worktrees" | "mcp";
 export type Editor = {
   kind: "script" | "center" | "cloud" | "project";
   id?: string;
 };
+
+export interface McpStatus {
+  enabled: boolean; running: boolean; port: number; url: string;
+  error?: string; codexConfig: string;
+}
+export interface SharedReleaseJob {
+  id: string; projectId: string; projectName: string; centerId: string; centerName: string;
+  state: string; phase: "prepare" | "build" | "verify" | "upload" | "deploy";
+  message: string; createdAt: string; baseUrl: string; taskId?: string;
+  artifact?: ArtifactInfo; serverProgress?: number;
+}

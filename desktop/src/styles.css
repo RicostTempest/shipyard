@@ -1218,3 +1218,12 @@ dialog.release-dialog:not([open]) { display:none; }
 .branch-fetch button { font-size:12px; padding:5px 9px; }
 button.worktree-primary { background:#205846; border-color:#205846; color:#fff; }
 button.worktree-primary:hover { background:#164535; }
+
+/* MCP controls inherit the existing settings typography, spacing and accent. */
+.mcp-status { display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px; }
+.mcp-status span { font-family:var(--mono); font-size:13px; overflow-wrap:anywhere; }
+.mcp-actions { display:flex; flex-wrap:wrap; gap:10px; }
+.mcp-settings h2 { margin:0 0 8px; font-size:17px; }
+.mcp-settings hr { width:100%; border:0; border-top:1px solid var(--line); }
+.mcp-settings details summary { cursor:pointer; color:var(--muted); font-size:13px; }
+.mcp-config { margin-top:12px; width:100%; min-height:145px; font:12px/1.7 var(--mono); white-space:pre; }

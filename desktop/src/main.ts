@@ -27,6 +27,8 @@ import {
   FolderTree,
 } from "lucide";
 import type {
+  McpStatus,
+  SharedReleaseJob,
   Project,
   ProjectBinding,
   ScriptPreset,
@@ -75,6 +77,8 @@ const statusLabels: Record<string, string> = {
   SUCCESS: "发布成功",
   FAILED: "发布失败",
   INTERRUPTED: "已中断",
+  TRACKING_ERROR: "正在重连",
+  UNKNOWN: "结果待核实",
 };
 const terminal = (state: string) =>
   ["SUCCESS", "FAILED", "INTERRUPTED"].includes(state);
@@ -94,6 +98,8 @@ let cloudError = "";
 let editor: Editor | null = null;
 let branchPicker: { projectId: string; centerId: string; branch: string; branches: string[]; loading: boolean; error: string } | null = null;
 let worktreeDirectory = "";
+let mcpStatus: McpStatus | null = null;
+let mcpError = "";
 let pendingPush: number | undefined;
 const hasWorktree = (item: Project) => item.worktreeEnabled ?? item.sourceMode === "branch";
 const isWorktree = (item: Project) => hasWorktree(item) && item.sourceMode === "branch";
@@ -200,6 +206,7 @@ function navigate(next: View) {
   editor = null;
   view = next;
   render();
+  if (next === "mcp") void refreshMcpStatus();
   if (next === "worktrees") void call<string>("get_worktree_directory").then((path) => { worktreeDirectory = path; if (view === "worktrees") render(); }).catch((error) => notify(errorText(error), true));
   if (view === "cloud" && !cloudLoaded && !cloudBusy && center())
     void loadCloud();
@@ -231,6 +238,7 @@ function render() {
           ["scripts", "file-code", "打包脚本"],
           ["cloud", "package", "云端项目"],
           ["worktrees", "folder-tree", "工作目录"],
+          ["mcp", "monitor", "Codex / MCP"],
         ] as const
       )
         .map(
@@ -241,7 +249,7 @@ function render() {
       <div class="settings-caption">Shipyard · 0.3.0</div></aside>`
         : ""
     }
-    <main class="app-main">${settings ? (view === "projects" ? projectsSettingsView() : view === "cloud" ? cloudView() : view === "scripts" ? scriptsView() : view === "worktrees" ? worktreesView() : centersView()) : workspaceView()}</main>
+    <main class="app-main">${settings ? (view === "projects" ? projectsSettingsView() : view === "cloud" ? cloudView() : view === "scripts" ? scriptsView() : view === "worktrees" ? worktreesView() : view === "mcp" ? mcpView() : centersView()) : workspaceView()}</main>
     <footer class="app-footer"><div class="footer-brand"><span>${icon("package")}</span><strong>Shipyard</strong><span>本地发布工作台</span></div><div class="footer-actions"><span>${state.projects.length} 个本机项目</span><button data-view="projects" aria-label="打开设置">${icon("settings")}设置</button></div></footer>
     <div id="notification" class="notification ${notification ? "visible" : ""} ${notification?.error ? "error" : ""}" role="status" aria-live="polite">${escape(notification?.message)}</div>
     ${editor ? editorView() : branchPicker ? branchPickerView() : visibleProgressId ? progressView() : ""}
@@ -826,7 +834,7 @@ function bindEvents() {
     visibleProgressId = progress.id;
     editor = null;
     render();
-    if (progress.historical && progress.releaseId && progress.state === "running") void streamDeployment(progress.releaseId);
+    if (progress.historical && progress.releaseId && !progress.releaseId.startsWith("mcp-") && progress.state === "running") void streamDeployment(progress.releaseId);
   });
   bindClick('[data-action="close-progress"]', closeProgress);
   bindClick('[data-action="retry-tracking"]', () => {
@@ -836,6 +844,7 @@ function bindEvents() {
     progress.streamWarning = undefined;
     progress.message = "正在重新查询发布中心状态…";
     render();
+    if (progress.releaseId.startsWith("mcp-")) { void refreshRelease(progress.releaseId); return; }
     void monitorRelease(progress.releaseId);
     void streamDeployment(progress.releaseId);
   });
@@ -872,6 +881,24 @@ function bindEvents() {
   root.querySelector<HTMLFormElement>("#branch-form")?.addEventListener("submit", (event) => {
     event.preventDefault(); const picker = branchPicker;
     if (picker) void pushWorktree(picker.projectId, picker.centerId, picker.branch).catch((error) => notify(errorText(error), true));
+  });
+  bindClick('[data-action="refresh-mcp"]', refreshMcpStatus);
+  bindClick('[data-action="register-codex"]', async () => {
+    if (saving) return;
+    saving = true; render();
+    try { notify(await call<string>("register_codex")); }
+    catch (error) { notify(errorText(error), true); }
+    finally { saving = false; render(); }
+  });
+  root.querySelector<HTMLFormElement>("#mcp-settings-form")?.addEventListener("submit", (event) => {
+    event.preventDefault(); if (saving) return;
+    const values = new FormData(event.currentTarget as HTMLFormElement);
+    saving = true;
+    void call<McpStatus>("configure_mcp", { enabled: values.get("mcpEnabled") === "on", port: Number(values.get("mcpPort")) })
+      .then((status) => { mcpStatus = status; mcpError = ""; notify(status.running ? "MCP 服务已启动" : "MCP 服务已关闭"); })
+      .catch((error) => { mcpError = errorText(error); })
+      .finally(() => { saving = false; render(); });
+    render();
   });
   root.querySelector<HTMLFormElement>("#worktree-settings-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1353,79 +1380,77 @@ function renderLog() {
 }
 async function releaseProject(targetId: string) {
   cancelPendingPush();
-  const selectedProject = project();
-  const current: Project | undefined = selectedProject ? { ...selectedProject, sourceMode: isWorktree(selectedProject) ? "branch" : "local", worktreeEnabled: hasWorktree(selectedProject) } : undefined;
-  const selected = state.centers.find((item) => item.id === targetId);
-  if (!current || !selected || busy) return;
-  if (state.releases.some((record) => record.projectId === current.id && record.centerId === targetId && !terminal(record.state))) throw new Error("该项目在此中心仍有发布任务，请先在项目编辑中核实执行状态");
-  const script = scriptFor(current);
-  if (!script || !readyProject(current)) throw new Error("请先完整配置项目目录、打包命令和制品文件位置");
+  const current = project();
+  const target = state.centers.find((item) => item.id === targetId);
+  if (!current || !target || busy) return;
+  if (state.releases.some((record) => record.projectId === current.id && !terminal(record.state)))
+    throw new Error("该项目仍有发布任务，请先核实执行状态");
+  if (!scriptFor(current) || !readyProject(current)) throw new Error("请先完整配置项目目录、打包命令和制品文件位置");
   const binding = bindingFor(current, targetId);
   if (!binding?.deployConfigCode) throw new Error("请先绑定发布中心的云端项目");
-  const deploymentArgs = resolveDeploymentArguments(binding.deploymentArgumentTemplate ?? "", binding.deploymentParameterValues ?? {});
-  if (current.sourceMode === "branch" && !current.gitBranch?.trim()) throw new Error("请在项目编辑中填写指定分支");
-  const progress: ReleaseProgress = {
-    id: crypto.randomUUID(), projectId: current.id, projectName: current.name,
-    centerId: selected.id, centerName: selected.name, phase: "prepare", state: "running",
-    message: "准备项目代码与打包环境…", logs: [],
-  };
-  releaseProgress.set(progress.id, progress);
-  if (releaseProgress.size > 20) {
-    const oldest = [...releaseProgress.values()].find((entry) => entry.state === "success" || entry.state === "failed" || entry.state === "idle");
-    if (oldest) releaseProgress.delete(oldest.id);
-  }
-  visibleProgressId = progress.id;
-  editor = null;
-  branchPicker = null;
-  progressLog(progress, progress.message);
-  busy = true;
-  busyProjectId = current.id;
-  artifacts.delete(current.id);
-  logs.set(current.id, []);
-  buildMessages.set(current.id, { text: current.sourceMode === "branch" ? "获取分支最新代码并打包…" : "正在打包并校验…", error: false });
-  render();
+  resolveDeploymentArguments(binding.deploymentArgumentTemplate ?? "", binding.deploymentParameterValues ?? {});
+  if (target.production && !window.confirm(`确认发布到生产环境「${target.name}」？这会运行已配置的部署命令。`)) return;
+  busy = true; busyProjectId = current.id;
+  editor = null; branchPicker = null;
   try {
-    const artifact = await call<ArtifactInfo>("run_packaging", { project: current, script });
-    artifacts.set(current.id, artifact);
-    progress.artifact = artifact;
-    setProgressStage(progress, "upload", "制品校验通过，正在上传到发布中心…");
-    buildMessages.set(current.id, { text: `正在推送到 ${selected.name}…`, error: false });
+    const job = await call<SharedReleaseJob>("start_release", { request: {
+      projectId: current.id, centerId: targetId, requestId: crypto.randomUUID(),
+      ...(isWorktree(current) ? { branch: current.gitBranch } : {}), confirmProduction: target.production,
+    }});
+    receiveSharedRelease(job);
+    visibleProgressId = job.id;
     render();
-    const result = await call<TaskStatus>("release_artifact", {
-      baseUrl: selected.baseUrl,
-      artifactPath: artifact.artifactPath,
-      expectedSha256: artifact.sha256,
-      expectedSize: artifact.zipBytes,
-      deployConfig: binding.deployConfigCode,
-      deploymentArgs,
-    });
-    if (!result.taskId) throw new Error("发布中心未返回任务标识，请在中心核实发布状态");
-    const release: ReleaseRecord = {
-      id: crypto.randomUUID(), projectId: current.id, centerId: selected.id,
-      projectName: current.name, centerName: selected.name,
-      artifactName: artifact.artifactName, gitCommit: artifact.gitCommit, gitBranch: artifact.gitBranch,
-      baseUrl: selected.baseUrl, taskId: result.taskId, state: result.state,
-      message: result.message, createdAt: new Date().toISOString(),
-    };
-    progress.releaseId = release.id;
-    setProgressStage(progress, "deploy", "制品上传完成，发布中心已创建部署任务…");
-    applyServerProgress(release.id, result);
-    await persist((state) => ({ ...state, releases: [release, ...state.releases].slice(0, 200) }));
-    void streamDeployment(release.id);
-    buildMessages.set(current.id, { text: `${selected.name} · ${statusLabels[result.state] ?? result.state}`, error: result.state === "FAILED" });
-    void monitorRelease(release.id);
   } catch (error) {
-    progress.state = "failed";
-    progress.message = errorText(error);
-    progressLog(progress, progress.message, "错误");
+    busy = false; busyProjectId = "";
     buildMessages.set(current.id, { text: errorText(error), error: true });
-    notify(errorText(error), true);
-  } finally {
-    busy = false;
-    busyProjectId = "";
-    if (!editor) render();
+    render(); throw error;
   }
 }
+function receiveSharedRelease(job: SharedReleaseJob) {
+  let progress = releaseProgress.get(job.id);
+  if (!progress) {
+    progress = { id: job.id, releaseId: job.id, projectId: job.projectId, projectName: job.projectName,
+      centerId: job.centerId, centerName: job.centerName, phase: job.phase, state: "running", logs: [], message: job.message };
+    releaseProgress.set(job.id, progress);
+  }
+  progress.phase = job.phase;
+  progress.state = job.state === "SUCCESS" ? "success" : job.state === "FAILED" || job.state === "INTERRUPTED" ? "failed" : ["UNKNOWN", "TRACKING_ERROR"].includes(job.state) ? "tracking-error" : "running";
+  if (!progress.logs.length || progress.message !== job.message) progressLog(progress, job.message);
+  progress.message = job.message;
+  progress.artifact = job.artifact;
+  progress.serverProgress = job.serverProgress;
+  const release: ReleaseRecord = { id: job.id, projectId: job.projectId, centerId: job.centerId,
+    projectName: job.projectName, centerName: job.centerName, artifactName: job.artifact?.artifactName ?? "",
+    gitCommit: job.artifact?.gitCommit, gitBranch: job.artifact?.gitBranch, baseUrl: job.baseUrl,
+    taskId: job.taskId, state: job.state, message: job.message, createdAt: job.createdAt };
+  state.releases = [release, ...state.releases.filter((item) => item.id !== job.id)].slice(0, 200);
+  const building = [...releaseProgress.values()].find((item) => item.state === "running" && item.phase !== "deploy");
+  busy = Boolean(building); busyProjectId = building?.projectId ?? "";
+  buildMessages.set(job.projectId, { text: `${job.centerName} · ${job.message}`, error: progress.state === "failed" || progress.state === "tracking-error" });
+  if (!editor) render();
+}
+async function refreshMcpStatus() {
+  try { mcpStatus = await call<McpStatus>("get_mcp_status"); mcpError = ""; }
+  catch (error) { mcpError = errorText(error); }
+  if (view === "mcp") render();
+}
+function mcpView() {
+  return `${pageHeader("Codex / MCP", "让 Codex 调用已有项目配置，与桌面按钮共用发布任务和执行日志。")}
+    <form id="mcp-settings-form" class="worktree-settings mcp-settings" aria-label="MCP 服务设置">
+      <div class="mcp-status" role="status"><strong>${mcpStatus?.running ? "服务已启动" : "服务未启动"}</strong><span>${escape(mcpStatus?.url ?? "正在读取监听配置…")}</span></div>
+      ${mcpError || mcpStatus?.error ? `<p class="field-note error" role="alert">${escape(mcpError || mcpStatus?.error)}</p>` : ""}
+      <label class="checkbox"><input name="mcpEnabled" type="checkbox" ${mcpStatus?.enabled ? "checked" : ""}/>启用本机 MCP 服务</label>
+      <label>监听端口<input name="mcpPort" type="number" min="1" max="65535" required value="${mcpStatus?.port ?? 18210}"/></label>
+      <p class="field-note">仅监听 127.0.0.1，使用本机访问令牌。关闭工作台后无法连接；已受理的远程部署不会因此撤销。</p>
+      <div class="mcp-actions"><button type="submit" class="primary" ${saving || !mcpStatus ? "disabled" : ""}>${saving ? "正在保存…" : "保存服务设置"}</button><button type="button" data-action="refresh-mcp">刷新状态</button></div>
+      <hr/>
+      <div><h2>连接 Codex</h2><p class="field-note">仅更新当前用户 Codex 配置中的 shipyard MCP 条目，保留其他设置。登记后请刷新 Codex 的 MCP 连接，或新建会话；必要时重启 Codex。</p></div>
+      <div class="mcp-actions"><button type="button" data-action="register-codex" ${saving || !mcpStatus?.running ? "disabled" : ""}>登记到 Codex</button></div>
+      <details><summary>手动配置（包含本机访问令牌，请勿分享）</summary><textarea class="mcp-config" aria-label="Codex MCP 配置" readonly rows="5">${escape(mcpStatus?.codexConfig ?? "")}</textarea></details>
+      <p class="field-note">可用工具：查询项目、启动发布、查询任务、读取日志。生产发布须明确确认；请求超时后应查询原任务，不能重复提交。</p>
+    </form>`;
+}
+
 async function updateRelease(id: string) {
   const release = state.releases.find((item) => item.id === id);
   const selected = state.centers.find((item) => item.id === release?.centerId);
@@ -1452,6 +1477,7 @@ async function updateRelease(id: string) {
   return result.completed || terminal(result.state);
 }
 async function refreshRelease(id: string) {
+  if (id.startsWith("mcp-")) { receiveSharedRelease(await call<SharedReleaseJob>("get_release", { releaseId: id })); return; }
   if (monitoring.has(id)) await updateRelease(id);
   else void monitorRelease(id);
 }
@@ -1486,6 +1512,7 @@ async function bootstrap() {
   if (isTauri()) {
     try {
       state = await call<WorkbenchState>("load_state");
+      await listen<SharedReleaseJob>("release-job", (event) => receiveSharedRelease(event.payload));
       await listen<BuildLog>("build-log", (event) => appendLog(event.payload));
       await listen<DeploymentEvent>("deployment-event", (event) => receiveDeploymentEvent(event.payload));
     } catch (error) {
@@ -1494,13 +1521,17 @@ async function bootstrap() {
       return;
     }
   }
+  for (const release of state.releases.filter((item) => item.id.startsWith("mcp-"))) {
+    try { receiveSharedRelease(await call<SharedReleaseJob>("get_release", { releaseId: release.id })); }
+    catch (error) { console.warn("读取共享发布任务失败", errorText(error)); }
+  }
   centerId = state.centers[0]?.id ?? "";
   projectId = localProjects()[0]?.id ?? "";
   render();
   state.releases
     .filter(
       (release) =>
-        !terminal(release.state) && release.centerId && release.taskId,
+        !release.id.startsWith("mcp-") && !terminal(release.state) && release.centerId && release.taskId,
     )
     .forEach((release) => void monitorRelease(release.id));
 }

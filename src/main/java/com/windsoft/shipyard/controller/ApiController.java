@@ -62,7 +62,7 @@ public class ApiController {
     /**
      * 查询平台面向自动化客户端开放的发布能力。
      *
-     * @return 平台能力标识与接口版本
+     * @return 平台能力标识与接口版本，包含文件管理接口位置
      */
     @GetMapping("/capabilities")
     public Map<String, Object> getCapabilities() {
@@ -76,6 +76,8 @@ public class ApiController {
         capabilities.put("sha256Verification", true);
         capabilities.put("agentReleaseEvents", true);
         capabilities.put("platformUpdateMonitor", true);
+        capabilities.put("fileManagement", true);
+        capabilities.put("fileManagementApiBasePath", "/api/v2/file-manager");
         capabilities.put("instanceId", INSTANCE_ID);
         return capabilities;
     }

@@ -206,6 +206,18 @@ class ManagementApiTests {
     }
 
     @Test
+    void fileManagerListsServerEntriesThroughTheManagementApi() throws Exception {
+        mockMvc.perform(get("/api/v2/file-manager/roots"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data").isArray());
+        mockMvc.perform(get("/api/v2/file-manager/entries").param("path", "target/test-data"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data").isArray());
+    }
+
+    @Test
     void allRegisteredV2HandlersDeclareTheTypedEnvelope() {
         List<HandlerMethod> methods = handlerMapping.getHandlerMethods().values().stream()
                 .filter(handler -> "com.windsoft.shipyard.controller.v2".equals(handler.getBeanType().getPackage().getName()))

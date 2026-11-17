@@ -22,4 +22,8 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 dunce = "1"
-tokio = { version = "1", features = ["fs", "io-util"] }
+tokio = { version = "1", features = ["fs", "io-util", "net", "sync", "time", "rt-multi-thread", "macros"] }
+
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+toml_edit = "0.22"

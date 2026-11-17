@@ -1,6 +1,8 @@
 mod deployment_events;
 mod git_source;
+mod mcp;
 mod platform_api;
+mod release_service;
 use reqwest::{
     multipart::{Form, Part},
     Client, Response, Url,
@@ -197,6 +199,9 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 fn load_state(app: AppHandle) -> Result<WorkbenchState, String> {
+    let _guard = release_service::STATE_LOCK
+        .lock()
+        .map_err(|e| e.to_string())?;
     load_state_from_directory(&data_dir(&app)?)
 }
 
@@ -277,14 +282,24 @@ fn save_state(app: AppHandle, state: WorkbenchState) -> Result<(), String> {
         return Err("工作树管理目录必须是绝对路径".into());
     }
     let directory = data_dir(&app)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
-    serde_json::to_writer_pretty(&mut temporary, &state).map_err(|e| e.to_string())?;
-    temporary.flush().map_err(|e| e.to_string())?;
-    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-    temporary
-        .persist(directory.join("shipyard-workbench.json"))
+    let _guard = release_service::STATE_LOCK
+        .lock()
         .map_err(|e| e.to_string())?;
-    Ok(())
+    let mut state = state;
+    if directory.join("shipyard-workbench.json").exists() {
+        let disk = load_state_from_directory(&directory)?;
+        // The task service owns its release records; an older UI snapshot must not erase them.
+        for release in disk.releases {
+            if release.id.starts_with("mcp-") {
+                state.releases.retain(|item| item.id != release.id);
+                state.releases.push(release);
+            }
+        }
+        state
+            .releases
+            .sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    }
+    release_service::atomic_json(&directory.join("shipyard-workbench.json"), &state)
 }
 
 fn worktree_directory(app: &AppHandle) -> Result<String, String> {
@@ -1070,6 +1085,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            mcp::get_mcp_status,
+            mcp::configure_mcp,
+            mcp::register_codex,
+            release_service::start_release,
+            release_service::get_release,
             load_state,
             save_state,
             import_script,
@@ -1085,6 +1105,17 @@ pub fn run() {
             get_deployment_task,
             show_artifact
         ])
+        .setup(|app| {
+            let directory = data_dir(app.handle()).map_err(std::io::Error::other)?;
+            let service = release_service::Service::new(directory, Some(app.handle().clone()))
+                .map_err(std::io::Error::other)?;
+            let runtime = mcp::Runtime::new(service).map_err(std::io::Error::other)?;
+            app.manage(runtime.clone());
+            tauri::async_runtime::spawn(async move {
+                runtime.restore().await;
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1508,4 +1539,9 @@ $payload = [IO.File]::ReadAllText((Join-Path (Get-Location).Path 'source.txt'))
         );
         assert!(api_url("file:///tmp", "api/configs").is_err());
     }
+}
+
+/// Run the authenticated MCP endpoint without a webview using an explicit data directory.
+pub fn run_mcp_headless() -> Result<(), String> {
+    mcp::headless()
 }

@@ -50,9 +50,19 @@ mybatis-plus:
 # Custom Configuration
 app:
   upload-dir: ${QUICK_DEPLOY_UPLOAD_DIR:${user.dir}/uploads}
+  file-management:
+    # 留空时不要求令牌。生产环境建议通过环境变量开启，例如 QUICK_DEPLOY_FILE_MANAGER_TOKEN。
+    token: ${QUICK_DEPLOY_FILE_MANAGER_TOKEN:}
+    # 文本编辑最大字节数，二进制文件仍可上传、下载、重命名和删除。
+    text-max-bytes: ${QUICK_DEPLOY_FILE_MANAGER_TEXT_MAX_BYTES:2097152}
   database:
     # Safe by default: only a first-time installation may explicitly allow creating a new database.
     require-existing: ${QUICK_DEPLOY_DB_REQUIRE_EXISTING:true}
+  runtime-management:
+    # 未配置令牌时拒绝所有运行管理 API，脚本输出识别不受影响。
+    token: ${QUICK_DEPLOY_RUNTIME_TOKEN:}
+    # 应与 SQLite 一样放到固定持久卷，升级 JAR/容器时保持路径不变。
+    store: ${QUICK_DEPLOY_RUNTIME_STORE:${user.dir}/db/project-runtime.json}
   history:
     size: 10
   frontend:
