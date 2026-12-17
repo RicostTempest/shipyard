@@ -4,6 +4,7 @@ version = "0.3.0"
 description = "Shipyard local packaging and release workbench"
 authors = ["Shipyard"]
 edition = "2021"
+default-run = "shipyard-workbench"
 
 [lib]
 name = "shipyard_workbench_lib"
@@ -17,13 +18,17 @@ tauri = { version = "2.8.2", features = [] }
 tauri-plugin-dialog = "2.4.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "cookies"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 dunce = "1"
-tokio = { version = "1", features = ["fs", "io-util", "net", "sync", "time", "rt-multi-thread", "macros"] }
-
-axum = "0.8"
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "net", "sync", "time", "rt-multi-thread", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 toml_edit = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+axum = "0.8"

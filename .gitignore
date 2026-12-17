@@ -49,3 +49,18 @@ Thumbs.db
 Desktop.ini
 __MACOSX/
 ._*
+
+# Vue console generated bundle; Maven frontend profile rebuilds it.
+/src/main/resources/static/console/
+/src/main/frontend/test-results/
+
+# Server project release artifacts and bounded import staging.
+/artifact/
+/.import-staging/
+
+# Local environment images and installers.
+/environment-artifacts/
+
+# Python runtime and test bytecode
+/src/main/resources/runtime/__pycache__/
+/src/test/__pycache__/

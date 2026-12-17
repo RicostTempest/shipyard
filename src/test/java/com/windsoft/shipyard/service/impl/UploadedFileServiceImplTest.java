@@ -43,9 +43,10 @@ class UploadedFileServiceImplTest {
         deployConfigService = mock(DeployConfigService.class);
         frontendDeploymentService = mock(FrontendDeploymentService.class);
         uploadedFileMapper = mock(UploadedFileMapper.class);
-        service = new UploadedFileServiceImpl(deployConfigService, frontendDeploymentService);
+        service = new UploadedFileServiceImpl(deployConfigService, frontendDeploymentService,
+                new com.windsoft.shipyard.service.ProjectResourceStorage(tempDirectory.toString()),
+                mock(com.windsoft.shipyard.service.RuntimeArtifactService.class));
         ReflectionTestUtils.setField(service, "baseMapper", uploadedFileMapper);
-        ReflectionTestUtils.setField(service, "uploadDir", tempDirectory.toString());
         when(uploadedFileMapper.findAllByConfigIdOrderByUploadTimeDesc(any()))
                 .thenReturn(Collections.emptyList());
     }
@@ -107,6 +108,7 @@ class UploadedFileServiceImplTest {
     private DeployConfig config(Long id, DeployConfig.DeployType deployType, String filePattern) {
         DeployConfig config = new DeployConfig();
         config.setId(id);
+        config.setCode("project-" + id);
         config.setDeployType(deployType.getCode());
         config.setFilePattern(filePattern);
         return config;

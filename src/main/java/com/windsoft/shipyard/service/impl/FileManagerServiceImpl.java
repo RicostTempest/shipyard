@@ -11,6 +11,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
+import java.io.RandomAccessFile;
+import com.windsoft.shipyard.dto.LogTailSnapshot;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -36,13 +38,93 @@ import java.util.List;
 @Service
 @Slf4j
 public class FileManagerServiceImpl implements FileManagerService {
+    private static final String CROSS_DIRECTORY_CREATION_FORBIDDEN = "禁止跨目录创建";
+    private static final String DRIVE_SEPARATOR = ":";
+    private static final String WINDOWS_PATH_SEPARATOR = "\\";
+    private static final String UNIX_PATH_SEPARATOR = "/";
+    private static final String PARENT_NOT_DIRECTORY = "父路径不是目录";
     private static final String PARENT_DIRECTORY = "..";
     private static final String CURRENT_DIRECTORY = ".";
+
+    private static final int LOG_TAIL_BYTES = 128 * 1024;
+    private static final int LOG_TAIL_LINES = 100;
+    private static final char LOG_NEWLINE = '\n';
+    private static final int UTF8_CONTINUATION_MASK = 0xC0;
+    private static final int UTF8_CONTINUATION_PREFIX = 0x80;
+
+    /**
+     * 从末尾最多读取 128 KiB 并保留最后 100 行；兼容轮转、清空、UTF-8 和 CRLF。
+     * @param path 日志绝对路径
+     * @return 有界日志末尾快照
+     * @throws IllegalArgumentException 路径非法或文件不可读时抛出
+     */
+    @Override
+    public LogTailSnapshot tail(String path) {
+        if (path == null || path.trim().isEmpty() || !Paths.get(path).isAbsolute()) {
+            throw new IllegalArgumentException("日志文件必须是服务器绝对路径");
+        }
+        Path file = resolveExisting(path);
+        ensureRegularFile(file);
+        try (RandomAccessFile input = new RandomAccessFile(file.toFile(), "r")) {
+            long size = input.length();
+            long start = Math.max(0, size - LOG_TAIL_BYTES);
+            input.seek(start);
+            byte[] buffer = new byte[(int) (size - start)];
+            int count = 0;
+            int read;
+            while (count < buffer.length && (read = input.read(buffer, count, buffer.length - count)) > 0) {
+                count += read;
+            }
+            // A capped read may start inside a UTF-8 character or a partial line.
+            int offset = 0;
+            if (start > 0) {
+                while (offset < count && buffer[offset] != LOG_NEWLINE) { offset++; }
+                if (offset < count - 1) { offset++; }
+                else { offset = 0; while (offset < count && (buffer[offset] & UTF8_CONTINUATION_MASK) == UTF8_CONTINUATION_PREFIX) { offset++; } }
+            }
+            String text = new String(buffer, offset, count - offset, StandardCharsets.UTF_8);
+            int end = text.endsWith("\n") ? text.length() - 1 : text.length();
+            int begin = end;
+            int lines = 0;
+            while (begin > 0) {
+                begin--;
+                if (text.charAt(begin) == LOG_NEWLINE && ++lines == LOG_TAIL_LINES) { begin++; break; }
+            }
+            return new LogTailSnapshot(file.getFileName().toString(), file.toString(), "FILE",
+                    text.substring(begin), start > 0 || begin > 0, System.currentTimeMillis());
+        } catch (IOException | SecurityException ex) {
+            throw new IllegalArgumentException("日志读取失败，请检查路径、文件轮转和服务账号权限", ex);
+        }
+    }
 
     private static final long DEFAULT_TEXT_MAX_BYTES = 2 * 1024 * 1024L;
 
     @Value("${app.file-management.text-max-bytes:2097152}")
     private long textMaxBytes = DEFAULT_TEXT_MAX_BYTES;
+
+    /**
+     * 原子创建文件或目录，拒绝覆盖和目录穿越。
+     * @param directory 已有父目录
+     * @param name 单个条目名称
+     * @param folder 是否为目录
+     * @return 新建条目
+     * @throws IllegalArgumentException 名称、权限无效或条目已存在
+     */
+    @Override
+    public FileManagerEntry create(String directory, String name, boolean folder) {
+        Path parent = resolveExisting(directory);
+        if (!Files.isDirectory(parent)) { throw new IllegalArgumentException(PARENT_NOT_DIRECTORY); }
+        if (name == null || name.trim().isEmpty() || name.contains(UNIX_PATH_SEPARATOR) || name.contains(WINDOWS_PATH_SEPARATOR) || name.contains(DRIVE_SEPARATOR)
+                || ".".equals(name) || "..".equals(name) || !name.equals(name.trim())) {
+            throw new IllegalArgumentException("名称必须是不含路径分隔符的单个文件名");
+        }
+        Path target = parent.resolve(name).normalize();
+        if (!parent.equals(target.getParent())) { throw new IllegalArgumentException(CROSS_DIRECTORY_CREATION_FORBIDDEN); }
+        try {
+            if (folder) { Files.createDirectory(target); } else { Files.createFile(target); }
+            return toEntry(target);
+        } catch (IOException | SecurityException ex) { throw new IllegalArgumentException("创建失败，请检查权限和同名条目", ex); }
+    }
 
     /**
      * 查询服务器根目录。

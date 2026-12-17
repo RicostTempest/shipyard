@@ -15,13 +15,15 @@ import org.apache.ibatis.annotations.Param;
 public interface DeploymentTaskMapper extends BaseMapper<DeploymentTask> {
 
     /**
-     * 删除指定完成时间之前的异步任务记录。
+     * 删除指定完成时间之前的普通异步任务，平台更新记录单独保留。
      *
      * @param cutoffMillis 完成时间截止毫秒时间戳
      * @return 删除的任务数量
      */
     default int deleteFinishedBefore(@Param("cutoffMillis") long cutoffMillis) {
         return delete(new LambdaQueryWrapper<DeploymentTask>()
+                .and(query -> query.isNull(DeploymentTask::getConfigId).or()
+                        .notInSql(DeploymentTask::getConfigId, "SELECT id FROM deploy_config WHERE code = 'quick-deploy-platform'"))
                 .isNotNull(DeploymentTask::getFinishTime)
                 .lt(DeploymentTask::getFinishTime, cutoffMillis));
     }

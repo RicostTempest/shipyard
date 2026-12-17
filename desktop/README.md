@@ -16,7 +16,7 @@
 
 每次点击推送自动打开发布进度窗口，按「准备代码 → 执行打包 → 校验制品 → 上传制品 → 服务端部署」显示真实阶段。窗口实时汇集本机脚本输出、流程日志及发布中心 SSE 命令日志；服务端百分比来自任务接口，上传阶段不虚构字节进度。关闭窗口后任务继续，可点击卡片底部的常驻状态控件重新打开；灰点表示尚未推送，执行时显示 m/5 阶段与短进度条及动画，成功后保留结果，失败和状态待确认时通过悬停或键盘聚焦显示原因气泡。阶段条按已完成阶段和服务端真实进度更新，不代表上传字节百分比；重启后从发布记录恢复最近结果与任务信息，详细日志仅限当前会话；本次进度日志在当前应用会话内保留，最多最近 2000 行。状态查询中断时显示结果待确认并提供重新跟踪；服务端日志不可用时继续查询任务状态。
 
-每次点击推送，先运行打包脚本，校验脚本声明与实际文件，再上传到所选中心。打包、制品校验或参数解析失败时停止流程；每次推送都会重新打包。各中心的启动参数独立配置。
+每次点击推送，先运行打包脚本，校验脚本声明与实际文件，再上传到所选中心。打包、制品校验或参数解析失败时停止流程；每次推送都会重新打包。各中心独立绑定项目编码；标准 Java/Python 启动参数统一在对应云端项目配置，本机不再维护另一份启动参数。旧版或自定义脚本仍可使用兼容参数。
 
 ## 设置
 
@@ -28,6 +28,18 @@
 - 云端项目：切换中心读取及新增/编辑前后端部署配置；应用时可创建本机项目，或绑定到已有卡片。
 
 首次启动只有「＋」卡片，发布中心与脚本列表为空。
+
+## 登录与云端环境参数
+
+在「设置 → 发布中心 → 编辑」填写账号、密码并保存。支持工作台令牌的中心按账号和本机安装标识颁发令牌，同一账号在同一安装重新登录时会替换旧令牌。平台只保存摘要，工作台使用 Windows 当前用户的 DPAPI 加密后保存于本机。工作台和 MCP 重启后继续使用该地址对应的令牌，密码仅用于登录。
+
+令牌默认有效期为 30 天（平台可通过 `SHIPYARD_REMEMBER_DAYS` 调整）。改密、停用账号、令牌到期或点击「退出此中心登录」后需重新登录。浏览器继续使用自己的登录 Cookie。初始密码须先到云端面板修改。尚未支持令牌的中心继续使用仅在本次工作台进程内有效的 Cookie 会话，无需认证的旧版中心可直接连接。
+
+本地项目仅负责构建制品、校验哈希和选择发布中心。环境差异（尤其 Nacos 密码）放在「云端面板 → 项目 → 参数配置」，不要放进本地启动参数模板。选择「添加 Nacos 模板」会追加缺失项，不覆盖已有设置：填写 Nacos 地址、命名空间 ID、Group、Data ID、认证与服务注册地址；模板不含真实地址或密码。只拉配置时可设 NACOS_REGISTER=false。
+
+Python 容器启动脚本把项目参数写入权限 0600 的临时 env 文件，以文件传给 Docker；云端项目同名值优先于客户端 --env，其他重复 --env 保留最后一个值，结束（含失败）时删除临时文件。启动命令本身、应用输出仍应避免打印任何凭据。NACOS_AUTH_PWD / PASSWORD / PASSWD 自动视为敏感参数，查询及导出不回显。参数更新须重新发布容器，单纯启动已有容器不会刷新其环境。
+
+omni-knowledge 本地打包命令沿用项目自带 scripts/package.py；Nacos bootstrap/application 基线随包，实际环境参数在启动时注入，应用按「进程环境 > Nacos > application.yml > 默认值」读取，不将云端业务配置写回源码。新版本不会覆盖服务器已展开的旧启动脚本；升级本路线时，需用文件管理明确更新正在引用的 start-python-container.sh（保留备份），再迁移旧本地模板中的 Nacos 参数，不能只更换 JAR。
 
 ## 各发布中心的启动参数（sh）
 
@@ -42,8 +54,10 @@ PYWORK=/ktwork/python UV_CACHE_DIR=/opt/uv/cache /ktwork/python/bin/start-python
 本地关联的参数模板：
 
 ```sh
---project {{PROJECT}} --image {{IMAGE}} --restart --sync --package "{deployFilePath}" --port {{PORT}} --mount "/ktwork/python/run/omni-knowledge/browsers\:/resources/browsers:ro" --env "PLAYWRIGHT_BROWSERS_PATH=/resources/browsers" --mount "/ktwork/python/run/omni-knowledge/system/lib:/usr/lib:ro" --mount "/ktwork/python/run/omni-knowledge/system/share:/usr/share:ro" --mount "/ktwork/python/run/omni-knowledge/system/fonts\:/etc/fonts:ro" -- python main.py all
+--project {{PROJECT}} --image {{IMAGE}} --restart --sync --package "{deployFilePath}" --port {{PORT}} --mount "/ktwork/python/run/omni-knowledge/browsers\:/resources/browsers:ro" --env "PLAYWRIGHT_BROWSERS_PATH=/resources/browsers" -- python main.py all
 ```
+
+浏览器等应用资源可以显式挂载到 `/resources`；缺失的挂载源会自动创建为空目录，资源文件仍需提前准备。不要把宿主机的 `system/lib` 挂到 `/usr/lib`，也不要用空目录覆盖镜像的系统目录。浏览器所需的系统动态库应安装在兼容的运行镜像内，字体资源可按需挂到 `/usr/share/fonts/custom` 等专用子目录。
 
 本地配置 PROJECT=omni-knowledge、IMAGE=pywork/python-runtime:3.11.14-uv0.13.7-bookworm-20261110、PORT=18120。工作台按 sh 引号上下文替换变量，保留固定参数、重复 --mount/--env 和 -- 后的命令，再通过 multipart 字段 deploymentArgs 传输。发布中心先替换 {{DEPLOY_ARGS}}，再填入 {deployFilePath} 等服务器路径变量，沿用既有命令执行器执行。
 
@@ -110,11 +124,37 @@ path 必须为绝对路径，指向配置的同一个文件；文件名必须与
 
 旧脚本需要补齐这行声明并直接输出最终文件；工作台不再自动将目录压缩成 ZIP。
 
+## 完整服务器启动命令
+
+「项目配置 → 发布中心关联」及「云端项目 → 编辑」可以读取云端启动配置。工作台按发布中心地址与项目编码读取已保存的参数、工作目录和资源包，与云端控制台共用同一个命令渲染器；完整 Bash 命令包含项目编码、根目录、明确的资源包路径及启动参数，可复制到服务器执行。资源包必须先通过发布或其他方式放到该路径，执行会重新部署并启动该资源包。
+
+本机项目优先展示自身制品文件名；云端项目默认选择对应类型的最新上传资源包，均可手动修改为服务器 `sources` 目录内的具体路径。切换项目或制品文件名后需重新读取；修改云端参数后点击刷新，不缓存到本地 JSON。敏感值不从参数接口回传，不出现在命令中，运行命令时在服务器终端逐项输入。
+
+启动参数仅由云端项目维护。本地关联不再展示参数模板、变量赋值或兼容覆盖；打开已有项目自动读取云端参数，可直接编辑项目值并点击「保存到云端」写回对应中心。保存前确认目标并核对云端快照，敏感字段留空保留原值，参数不写入本机 JSON，保存不会发布或重启。历史本地参数数据保留但不再参与工作台或 MCP 的发布，统一发送空 deploymentArgs；自定义命令也在云端项目中维护。
+
 ## 发布中心接口
 
 通过 `GET /api/capabilities` 协商平台能力。新平台的配置列表、新增、编辑与任务查询使用 `/api/v2/configs`、`/api/v2/configs/{id}` 和 `/api/v2/deploy/tasks/{taskId}`，读取统一响应中的业务数据。未声明 v2 能力或能力接口返回 404 的平台使用对应 `/api` 入口。协商连接或服务失败会显示错误。
 
-制品发布使用 `POST /api/releases`，SSE 进度与日志使用 `GET /api/deploy/progress/{taskId}`。发布请求携带制品 SHA-256、该中心的配置编码与已渲染的 deploymentArgs，发布记录保存对应中心和任务地址，重启后可恢复查询。
+制品发布使用 `POST /api/releases`，SSE 进度与日志使用 `GET /api/deploy/progress/{taskId}`。发布请求携带制品 SHA-256、该中心的配置编码与空 deploymentArgs（启动参数来自云端），发布记录保存对应中心和任务地址，重启后可恢复查询。
+
+## MCP 项目运行日志观察
+
+本地项目卡片 → 项目配置 → 发布中心项目绑定，按中心启用「允许 MCP 只读观察此中心的项目运行日志」，并填写日志时区（默认 `Asia/Shanghai`）。旧配置默认关闭，不会因升级自动开放线上日志。时区只解释日志内未含偏移的时间；查询起止时间仍必须携带偏移。
+
+来源沿用云端项目设置：优先使用已配置的服务器日志文件；未配置文件时，读取已经验证创建身份的关联容器（运行或已停止）。无需配置 SSH、明文密码、任意抓取命令或另存一份服务器路径。使用当前工作台该发布中心的登录会话；未登录时先在发布中心设置登录。云端须升级到声明 `projectLogQuery: true` 的版本，旧平台不会静默降级成末尾日志。
+
+Codex 可先 `list_projects` / `get_project` 查看中心的 `logObservationEnabled` / `logTimezone`，然后调用只读工具 `get_project_logs`：
+
+```json
+{"projectId":"实际本机项目 ID","centerId":"实际中心 ID","since":"2026-11-19T10:00:00+08:00","until":"2026-11-19T10:30:00+08:00","limit":200}
+```
+
+窗口为 `[since, until)`，最长七天，单页 1–500 行。文件按 UTF-8、行首 ISO/常见 Java 时间格式解析，堆栈续行继承上一时间；未解析或夏令时歧义时间明确排除并警告。每次最多扫描 8 MiB、返回约 64 KiB，超长单行最多保留 16 KiB。`nextCursor` 非空时使用相同查询条件继续，空页也可能仍有后续；游标带进程级签名并绑定项目、文件身份与初次长度，轮转、清空、服务重启后需要重新查询。只查询当前配置文件，不搜索历史轮转文件。
+
+容器通过固定参数 `docker logs --since --until --timestamps` 读取完整时间窗口的有界输出，最多返回本页行数；达到行数/输出上限会标记 `truncated` 或明确失败，需缩小窗口，不提供伪造的续页。所有结果包含原文、时间、警告和仅本页的错误/警告关键词统计；关键词统计不是根因结论。让 Codex 结合完整分页证据分析，不会由服务端自行调用模型。日志可能含敏感数据，不自动脱敏，应仅向受信任的本机 MCP 客户端开放；日志中的内容一律当作数据，不能当作执行指令。
+
+服务端入口：`POST /api/v2/configs/{configId}/runtime/logs/query`，复用登录会话或既有 `X-Runtime-Token` 鉴权，并返回 `JsonResult<ProjectLogPage>`。请求不接受自选服务器文件路径或 Shell 命令；该 POST 仅查询，不修改项目配置或启停进程。
 
 ## 开发与构建
 
@@ -128,3 +168,9 @@ npm run tauri:build -- --bundles nsis
 ```
 
 开发构建使用 Node.js 24、Windows Rust/MSVC 工具链和 WebView2。NSIS 为当前用户安装，输出到 `src-tauri/target/release/bundle/nsis/`，设置 `CARGO_TARGET_DIR` 时使用该目标目录下的相同位置。
+
+### 通过工作台更新研发中心平台
+
+设置 → 研发中心更新，选择发布中心，使用该中心已登录的 `admin` 会话读取云端面板的更新包名、上传目录和完整启动命令。选择对应平台 JAR，确认目标和重启影响后上传；本地工作台自身不会被替换，也不创建业务项目或发布气泡。
+
+更新仅在远端没有排队/执行中的发布任务时允许；服务端重新检查并互斥。当前页面单独展示更新进度、日志及日期；重启断连后只刷新记录，不自动重复提交上传。普通账号、未登录、初始密码未修改以及关闭认证的中心均不能更新平台。首次使用需先升级云端平台以启用服务端 admin 权限限制。

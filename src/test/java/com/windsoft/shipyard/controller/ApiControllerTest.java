@@ -82,7 +82,7 @@ class ApiControllerTest {
                                 + "\"uploadDirectory\":\"/home/ktwork/java/sources\","
                                 + "\"startupScript\":\"/home/ktwork/java/bin/start-jdk17.sh\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.startupScript").value("/home/ktwork/java/bin/start-jdk17.sh"));
+                .andExpect(jsonPath("$.startupCommand").value("/home/ktwork/java/bin/start-jdk17.sh"));
 
         verify(platformUpdateSettingsService).saveSettings(any());
     }

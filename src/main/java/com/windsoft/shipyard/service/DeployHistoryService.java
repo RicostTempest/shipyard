@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.windsoft.base.core.response.PageQuery;
 import com.windsoft.shipyard.entity.DeployHistory;
+import com.windsoft.shipyard.dto.ProjectReleaseState;
 
 import java.util.List;
 import java.util.Optional;
@@ -16,6 +17,11 @@ import java.util.function.Consumer;
  * @description 部署执行、历史记录与分页查询能力
  */
 public interface DeployHistoryService extends IService<DeployHistory> {
+    /**
+     * 查询当前可确认的项目版本基线及后续独立更新状态。
+     * @return 有成功版本部署记录的项目状态
+     */
+    List<ProjectReleaseState> getProjectReleaseStates();
     /**
      * 通过数据库分页查询指定配置的部署历史。
      *
@@ -107,6 +113,29 @@ public interface DeployHistoryService extends IService<DeployHistory> {
                                    BiConsumer<Integer, String> progressListener,
                                    Consumer<String> outputListener,
                                    String deploymentArgs);
+
+    /**
+     * 启动当前已确认的后端资源包，运行成功后不新增版本发布记录。
+     * @param fileId 已确认的资源包主键
+     * @param configId 项目配置主键
+     * @param progressListener 启动进度监听器
+     * @param outputListener 启动输出监听器
+     * @throws RuntimeException 资源包不可读、项目配置不支持或启动失败时抛出
+     */
+    void launchCurrentArtifact(Long fileId, Long configId, BiConsumer<Integer, String> progressListener,
+                               Consumer<String> outputListener);
+
+    /**
+     * 启动所选资源包并在成功后设为当前包。
+     *
+     * @param fileId 所选资源包主键
+     * @param configId 服务配置主键
+     * @param progressListener 进度监听器
+     * @param outputListener 输出监听器
+     * @throws RuntimeException 资源包或启动后的实例校验失败
+     */
+    void launchSelectedArtifact(Long fileId, Long configId, BiConsumer<Integer, String> progressListener,
+                                Consumer<String> outputListener);
 
     /**
      * 删除指定部署历史。

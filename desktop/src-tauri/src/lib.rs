@@ -1,7 +1,13 @@
+mod center_auth;
+mod center_credentials;
 mod deployment_events;
 mod git_source;
 mod mcp;
+mod mcp_transport;
 mod platform_api;
+mod platform_update;
+mod platform_update_jobs;
+mod project_logs;
 mod release_service;
 use reqwest::{
     multipart::{Form, Part},
@@ -56,6 +62,8 @@ pub struct Project {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectBinding {
+    pub log_observation_enabled: bool,
+    pub log_timezone: String,
     pub center_id: String,
     pub deploy_config_code: String,
     pub deployment_argument_template: String,
@@ -832,11 +840,7 @@ async fn stream_deployment_events(
     url.path_segments_mut()
         .map_err(|_| "无效发布中心地址")?
         .push(&task_id);
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(3600))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = center_auth::client(&base_url, 3600).await?;
     let mut response = client
         .get(url)
         .header("Accept", "text/event-stream")
@@ -908,6 +912,7 @@ fn api_url(base_url: &str, endpoint: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+#[cfg(test)]
 fn client() -> Result<Client, String> {
     Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -918,6 +923,9 @@ fn client() -> Result<Client, String> {
 
 async fn read_response<T: DeserializeOwned>(response: Response, action: &str) -> Result<T, String> {
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("{action}失败：请先在发布中心设置中登录"));
+    }
     let body = response
         .text()
         .await
@@ -940,7 +948,8 @@ async fn read_response<T: DeserializeOwned>(response: Response, action: &str) ->
 
 #[tauri::command]
 async fn test_center(base_url: String) -> Result<serde_json::Value, String> {
-    let response = client()?
+    let response = center_auth::client(&base_url, 300)
+        .await?
         .get(api_url(&base_url, "api/capabilities")?)
         .send()
         .await
@@ -958,7 +967,7 @@ async fn test_center(base_url: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 async fn get_deploy_configs(base_url: String) -> Result<Vec<DeployConfig>, String> {
-    let http = client()?;
+    let http = center_auth::client(&base_url, 300).await?;
     let prefix = platform_api::prefix(&http, &base_url).await?;
     let response = http
         .get(api_url(&base_url, &format!("{prefix}/configs"))?)
@@ -968,12 +977,70 @@ async fn get_deploy_configs(base_url: String) -> Result<Vec<DeployConfig>, Strin
     platform_api::read(response, "读取云端项目", prefix).await
 }
 
+/// Read the selected center's sanitized launch configuration without persisting credentials.
+#[tauri::command]
+async fn get_project_launch_context(base_url: String, config_code: String) -> Result<serde_json::Value, String> {
+    let http = center_auth::client(&base_url, 300).await?;
+    let prefix = platform_api::prefix(&http, &base_url).await?;
+    if prefix != "api/v2" {
+        return Err("此发布中心不支持云端启动参数，请先升级发布中心；本机不再维护独立参数".into());
+    }
+    let config = get_deploy_configs(base_url.clone()).await?.into_iter()
+        .find(|item| item.code.as_deref() == Some(config_code.as_str()))
+        .ok_or("该中心不存在所选项目编码，请先检查关联")?;
+    let id = config.id.ok_or("云端项目缺少主键")?;
+    let profile = read_launch_value(&http, &base_url, &format!("api/v2/configs/{id}/parameters"), "读取云端启动参数").await?;
+    let roots = read_launch_value(&http, &base_url, "api/v2/project-settings", "读取云端工作目录").await?;
+    let files = read_launch_value(&http, &base_url, "api/v2/files", "读取云端资源包").await?;
+    let artifacts: Vec<serde_json::Value> = files.as_array().ok_or("资源包响应格式无效")?.iter()
+        .filter(|item| item.get("configId").and_then(serde_json::Value::as_i64) == Some(id)).cloned().collect();
+    Ok(serde_json::json!({"config":config,"profile":profile,"roots":roots,"artifacts":artifacts}))
+}
+
+/// Save launch parameters only to the selected cloud project; never persist secrets locally.
+#[tauri::command]
+async fn save_project_parameters(base_url: String, config_code: String, profile: serde_json::Value, expected_profile: serde_json::Value) -> Result<serde_json::Value, String> {
+    let http = center_auth::client(&base_url, 300).await?;
+    let prefix = platform_api::prefix(&http, &base_url).await?;
+    if prefix != "api/v2" { return Err("此发布中心不支持云端启动参数，请先升级发布中心".into()); }
+    let config = get_deploy_configs(base_url.clone()).await?.into_iter()
+        .find(|item| item.code.as_deref() == Some(config_code.as_str()))
+        .ok_or("所选云端项目不存在，请刷新关联")?;
+    let id = config.id.ok_or("云端项目缺少主键")?;
+    let current = read_launch_value(&http, &base_url, &format!("api/v2/configs/{id}/parameters"), "校验云端启动参数").await?;
+    if current != expected_profile { return Err("云端参数已被修改，请刷新后重新编辑，避免覆盖其他人的配置".into()); }
+    let response = http.put(api_url(&base_url, &format!("api/v2/configs/{id}/parameters"))?)
+        .json(&profile).send().await.map_err(|_| "保存云端参数失败，请检查连接和登录状态".to_string())?;
+    platform_api::read(response, "保存云端启动参数", "api/v2").await
+}
+
+async fn read_launch_value(http: &Client, base: &str, path: &str, action: &str) -> Result<serde_json::Value, String> {
+    let response = http.get(api_url(base, path)?).send().await.map_err(|_| format!("{action}失败，请检查连接和登录状态"))?;
+    platform_api::read(response, action, "api/v2").await
+}
+
+/// Standard profiles accept project parameters only, not a second local argument source.
+async fn validate_platform_arguments(base: &str, code: &str, arguments: &str) -> Result<(), String> {
+    if arguments.trim().is_empty() { return Ok(()); }
+    let http = center_auth::client(base, 300).await?;
+    if platform_api::prefix(&http, base).await? != "api/v2" { return Ok(()); }
+    let config = get_deploy_configs(base.to_owned()).await?.into_iter()
+        .find(|item| item.code.as_deref() == Some(code)).ok_or("云端项目不存在")?;
+    let id = config.id.ok_or("云端项目缺少主键")?;
+    let profile = read_launch_value(&http, base, &format!("api/v2/configs/{id}/parameters"), "校验云端启动配置").await?;
+    if matches!(profile.get("runtime").and_then(serde_json::Value::as_str), Some("JAVA" | "PYTHON"))
+        && profile.get("script").and_then(serde_json::Value::as_str).is_some_and(|name| !name.is_empty()) {
+        return Err("该项目已使用平台内置启动脚本，请将参数移至云端并清空本机关联中的兼容参数模板后发布".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn save_deploy_config(
     base_url: String,
     config: DeployConfig,
 ) -> Result<DeployConfig, String> {
-    let http = client()?;
+    let http = center_auth::client(&base_url, 300).await?;
     let prefix = platform_api::prefix(&http, &base_url).await?;
     let request = match config.id {
         Some(id) => http.put(api_url(&base_url, &format!("{prefix}/configs/{id}"))?),
@@ -1002,6 +1069,63 @@ fn verify_upload_payload(
     Ok(digest)
 }
 
+
+#[derive(Debug)]
+enum ReleaseSubmissionError {
+    Authentication(String),
+    Rejected(String),
+    Uncertain(String),
+}
+impl ReleaseSubmissionError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Authentication(message) | Self::Rejected(message) | Self::Uncertain(message) => {
+                message
+            }
+        }
+    }
+    fn state(&self) -> &'static str {
+        match self {
+            Self::Authentication(_) => "AUTH_REQUIRED",
+            Self::Rejected(_) => "FAILED",
+            Self::Uncertain(_) => "UNKNOWN",
+        }
+    }
+}
+impl From<String> for ReleaseSubmissionError {
+    fn from(message: String) -> Self {
+        if center_auth::requires_login(&message) {
+            Self::Authentication(message)
+        } else {
+            Self::Rejected(message)
+        }
+    }
+}
+impl From<&str> for ReleaseSubmissionError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+// Only failures after sending the request can leave acceptance uncertain.
+async fn read_release_response(
+    response: Response,
+) -> Result<serde_json::Value, ReleaseSubmissionError> {
+    let status = response.status();
+    match read_response(response, "创建发布任务").await {
+        Ok(value) => Ok(value),
+        Err(message) if status == reqwest::StatusCode::UNAUTHORIZED => {
+            Err(ReleaseSubmissionError::Authentication(message))
+        }
+        Err(message)
+            if status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT =>
+        {
+            Err(ReleaseSubmissionError::Rejected(message))
+        }
+        Err(message) => Err(ReleaseSubmissionError::Uncertain(message)),
+    }
+}
+
 #[tauri::command]
 async fn release_artifact(
     base_url: String,
@@ -1011,6 +1135,30 @@ async fn release_artifact(
     expected_sha256: String,
     expected_size: u64,
 ) -> Result<serde_json::Value, String> {
+    submit_release_artifact(
+        base_url,
+        artifact_path,
+        deploy_config,
+        deployment_args,
+        expected_sha256,
+        expected_size,
+        None,
+        None,
+    )
+    .await
+    .map_err(|error| error.message().to_owned())
+}
+
+async fn submit_release_artifact(
+    base_url: String,
+    artifact_path: String,
+    deploy_config: String,
+    deployment_args: Option<String>,
+    expected_sha256: String,
+    expected_size: u64,
+    git_branch: Option<String>,
+    git_commit: Option<String>,
+) -> Result<serde_json::Value, ReleaseSubmissionError> {
     let deployment_args = deployment_args.unwrap_or_default();
     if !deployment_args.is_empty() {
         let capabilities = test_center(base_url.clone()).await?;
@@ -1022,6 +1170,7 @@ async fn release_artifact(
             return Err("该发布中心尚不支持启动参数，请先更新发布中心后重试".into());
         }
     }
+    validate_platform_arguments(&base_url, &deploy_config, &deployment_args).await?;
     let path = PathBuf::from(artifact_path);
     let payload = tokio::fs::read(&path)
         .await
@@ -1033,19 +1182,30 @@ async fn release_artifact(
             .ok_or("无效的制品文件名")?
             .to_string(),
     );
-    let form = Form::new()
+    let mut form = Form::new()
         .part("file", part)
         .text("deployConfig", deploy_config)
         .text("deploymentArgs", deployment_args)
         .text("sha256", digest)
         .text("source", "tauri-workbench");
-    let response = client()?
+    if let Some(branch) = git_branch {
+        form = form.text("gitBranch", branch);
+    }
+    if let Some(commit) = git_commit {
+        form = form.text("gitCommit", commit);
+    }
+    let response = center_auth::client(&base_url, 300)
+        .await?
         .post(api_url(&base_url, "api/releases")?)
         .multipart(form)
         .send()
         .await
-        .map_err(|e| format!("上传发布请求失败: {e}。请在发布中心核实任务，避免重复提交"))?;
-    read_response(response, "创建发布任务").await
+        .map_err(|e| {
+            ReleaseSubmissionError::Uncertain(format!(
+                "上传发布请求失败: {e}。请在发布中心核实任务，避免重复提交"
+            ))
+        })?;
+    read_release_response(response).await
 }
 
 #[tauri::command]
@@ -1053,7 +1213,7 @@ async fn get_deployment_task(
     base_url: String,
     task_id: String,
 ) -> Result<serde_json::Value, String> {
-    let http = client()?;
+    let http = center_auth::client(&base_url, 300).await?;
     let prefix = platform_api::prefix(&http, &base_url).await?;
     let mut url = api_url(&base_url, &format!("{prefix}/deploy/tasks"))?;
     url.path_segments_mut()
@@ -1089,6 +1249,7 @@ pub fn run() {
             mcp::configure_mcp,
             mcp::register_codex,
             release_service::start_release,
+            release_service::resume_release,
             release_service::get_release,
             load_state,
             save_state,
@@ -1099,7 +1260,14 @@ pub fn run() {
             list_git_branches,
             stream_deployment_events,
             test_center,
+            center_auth::login_center,
+            center_auth::logout_center,
+            platform_update::platform_update_context,
+            platform_update::platform_update_upload,
+            platform_update::platform_update_logs,
             get_deploy_configs,
+            get_project_launch_context,
+            save_project_parameters,
             save_deploy_config,
             release_artifact,
             get_deployment_task,
@@ -1107,6 +1275,8 @@ pub fn run() {
         ])
         .setup(|app| {
             let directory = data_dir(app.handle()).map_err(std::io::Error::other)?;
+            let local = app.path().app_local_data_dir().map_err(std::io::Error::other)?;
+            center_auth::configure(local.join("center-credentials")).map_err(std::io::Error::other)?;
             let service = release_service::Service::new(directory, Some(app.handle().clone()))
                 .map_err(std::io::Error::other)?;
             let runtime = mcp::Runtime::new(service).map_err(std::io::Error::other)?;
@@ -1116,8 +1286,13 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Arc<mcp::Runtime>>().service.flush_logs();
+            }
+        });
 }
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1529,6 +1704,57 @@ $payload = [IO.File]::ReadAllText((Join-Path (Get-Location).Path 'source.txt'))
         });
     }
 
+    #[tokio::test]
+    async fn cloud_parameter_roundtrip_targets_selected_project_and_masks_secrets() {
+        use axum::{extract::State, http::{Method, Uri}, routing::any, Json, Router};
+        type Shared = Arc<Mutex<(serde_json::Value, Vec<serde_json::Value>)>>;
+        async fn endpoint(State(state): State<Shared>, method: Method, uri: Uri, body: String) -> Json<serde_json::Value> {
+            let path = uri.path();
+            if path.ends_with("/api/capabilities") { return Json(serde_json::json!({"managementApiVersion":2})); }
+            let data = match path {
+                "/platform/api/v2/configs" => serde_json::json!([
+                    {"id":2,"code":"ai-agent","command":"original"},
+                    {"id":7,"code":"omni-knowledge","command":"bash /ktwork/python/scripts/shipyard-python-start.sh"}
+                ]),
+                "/platform/api/v2/configs/7/parameters" => {
+                    let mut guard=state.lock().unwrap();
+                    if method==Method::PUT { let value:serde_json::Value=serde_json::from_str(&body).unwrap(); guard.1.push(value.clone()); guard.0=value; }
+                    guard.0.clone()
+                },
+                "/platform/api/v2/project-settings" => serde_json::json!({"javaRoot":"/ktwork/java","pythonRoot":"/ktwork/python"}),
+                "/platform/api/v2/files" => serde_json::json!([{"id":3,"configId":7,"name":"omni-knowledge.tar"},{"id":4,"configId":2,"name":"ai-agent.jar"}]),
+                _ => panic!("unexpected cloud endpoint: {method} {path}")
+            };
+            Json(serde_json::json!({"code":0,"data":data}))
+        }
+        let initial=serde_json::json!({"runtime":"PYTHON","script":"shipyard-python-start.sh","parameters":[
+            {"name":"NACOS_SERVER_ADDR","label":"地址","defaultValue":"","value":"old:8848","secret":false,"required":true},
+            {"name":"NACOS_AUTH_PWD","label":"密码","defaultValue":"","value":null,"secret":true,"required":true}
+        ]});
+        let state:Shared=Arc::new(Mutex::new((initial.clone(),Vec::new())));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base=format!("http://{}/platform",listener.local_addr().unwrap());
+        let app=Router::new().fallback(any(endpoint)).with_state(state.clone());
+        let server=tokio::spawn(async move { axum::serve(listener,app).await.unwrap(); });
+        let context=get_project_launch_context(base.clone(),"omni-knowledge".into()).await.unwrap();
+        assert_eq!(context["config"]["id"],7);
+        assert_eq!(context["artifacts"].as_array().unwrap().len(),1);
+        assert_eq!(context["artifacts"][0]["name"],"omni-knowledge.tar");
+        assert!(context["profile"]["parameters"][1]["value"].is_null());
+        let mut next=initial.clone(); next["parameters"][0]["value"]=serde_json::json!("new:8848");
+        let saved=save_project_parameters(base.clone(),"omni-knowledge".into(),next.clone(),initial.clone()).await.unwrap();
+        assert_eq!(saved,next);
+        assert_eq!(state.lock().unwrap().1.len(),1);
+        assert!(state.lock().unwrap().1[0]["parameters"][1]["value"].is_null());
+        let conflict=save_project_parameters(base.clone(),"omni-knowledge".into(),initial.clone(),initial.clone()).await.unwrap_err();
+        assert!(conflict.contains("已被修改"));
+        assert_eq!(state.lock().unwrap().1.len(),1);
+        let missing=save_project_parameters(base,"not-a-project".into(),initial.clone(),initial).await.unwrap_err();
+        assert!(missing.contains("不存在"));
+        assert_eq!(state.lock().unwrap().1.len(),1);
+        server.abort();
+    }
+
     #[test]
     fn center_api_urls_preserve_context_path() {
         assert_eq!(
@@ -1541,7 +1767,12 @@ $payload = [IO.File]::ReadAllText((Join-Path (Get-Location).Path 'source.txt'))
     }
 }
 
-/// Run the authenticated MCP endpoint without a webview using an explicit data directory.
+/// Run the workbench without a webview using an explicit data directory.
 pub fn run_mcp_headless() -> Result<(), String> {
     mcp::headless()
+}
+
+/// Serve MCP on stdin and stdout, or register this executable as a Codex command.
+pub fn run_mcp_stdio() -> Result<(), String> {
+    mcp::stdio()
 }

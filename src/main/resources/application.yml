@@ -3,6 +3,12 @@ server:
   port: 8210
   servlet:
     context-path: /
+    session:
+      timeout: 30d
+      cookie:
+        http-only: true
+        same-site: strict
+        secure: ${SHIPYARD_SESSION_COOKIE_SECURE:false}
 
 # Thymeleaf Configuration
 spring:
@@ -23,17 +29,16 @@ spring:
     username: sa
     password:
 
-  # Database Initialization
+  # PlatformDatabaseMigrations applies the versioned manifest before the DataSource is exposed.
   sql:
     init:
-      schema-locations: classpath:db/schema.sql
-      mode: always
+      mode: never
 
   # File Upload Configuration
   servlet:
     multipart:
-      max-file-size: 500MB
-      max-request-size: 500MB
+      max-file-size: ${SHIPYARD_MAX_FILE_SIZE:4GB}
+      max-request-size: ${SHIPYARD_MAX_REQUEST_SIZE:4097MB}
 
 # MyBatis-Plus Configuration
 mybatis-plus:
@@ -49,20 +54,47 @@ mybatis-plus:
 
 # Custom Configuration
 app:
+  center:
+    role: ${SHIPYARD_CENTER_ROLE:RELEASE_EXECUTION}
+    unlock-key: ${SHIPYARD_CENTER_UNLOCK_KEY:admin}
+  auth:
+    enabled: ${SHIPYARD_AUTH_ENABLED:true}
+    remember-days: ${SHIPYARD_REMEMBER_DAYS:30}
+    default-username: ${SHIPYARD_ADMIN_USERNAME:admin}
+    default-password: ${SHIPYARD_ADMIN_PASSWORD:admin}
+    # Legacy JSON import input only; all live account/token writes use SQLite.
+    store: ${SHIPYARD_USERS_STORE:${user.dir}/db/console-users.json}
+  nacos:
+    store: ${SHIPYARD_NACOS_STORE:${user.dir}/db/nacos-sources.enc}
+  database-console:
+    # Legacy JSON import input only (including .key.json); live connections and AES keys use SQLite.
+    store: ${SHIPYARD_DATABASE_CONNECTIONS_STORE:${app.auth.store}.databases.json}
+  project-console:
+    # Legacy JSON import input only; live directories/project parameters use SQLite.
+    store: ${SHIPYARD_PROJECT_SETTINGS_STORE:${user.dir}/db/project-console.json}
   upload-dir: ${QUICK_DEPLOY_UPLOAD_DIR:${user.dir}/uploads}
+  # Project SQL: <root>/db/lib/<code>; resources and release ZIPs: <root>/artifact/<code>.
+  resource-root: ${SHIPYARD_RESOURCE_ROOT:${user.dir}}
+  python-dependency-export:
+    concurrency: ${SHIPYARD_DEPENDENCY_EXPORT_CONCURRENCY:3}
   file-management:
-    # 留空时不要求令牌。生产环境建议通过环境变量开启，例如 QUICK_DEPLOY_FILE_MANAGER_TOKEN。
+    # 统一登录启用时使用会话；以下令牌仅供显式停用统一登录后的旧集成兼容。
     token: ${QUICK_DEPLOY_FILE_MANAGER_TOKEN:}
     # 文本编辑最大字节数，二进制文件仍可上传、下载、重命名和删除。
     text-max-bytes: ${QUICK_DEPLOY_FILE_MANAGER_TEXT_MAX_BYTES:2097152}
   database:
-    # Safe by default: only a first-time installation may explicitly allow creating a new database.
-    require-existing: ${QUICK_DEPLOY_DB_REQUIRE_EXISTING:true}
+    # Missing databases are initialized by the platform migration plan.
+    require-existing: ${QUICK_DEPLOY_DB_REQUIRE_EXISTING:false}
   runtime-management:
-    # 未配置令牌时拒绝所有运行管理 API，脚本输出识别不受影响。
+    # 统一登录启用时使用会话；停用统一登录后此兼容令牌仍按原规则校验。
     token: ${QUICK_DEPLOY_RUNTIME_TOKEN:}
-    # 应与 SQLite 一样放到固定持久卷，升级 JAR/容器时保持路径不变。
+    # 仅用于旧 JSON 一次性导入；运行绑定及安全状态现在保存在 SQLite。
     store: ${QUICK_DEPLOY_RUNTIME_STORE:${user.dir}/db/project-runtime.json}
+  system-management:
+    # Unified sessions take priority; legacy token checks apply only with auth disabled.
+    token: ${QUICK_DEPLOY_SYSTEM_TOKEN:${QUICK_DEPLOY_RUNTIME_TOKEN:}}
+    # Firewall writes require a separate explicit opt-in; never auto-enable a firewall.
+    firewall-write-enabled: ${QUICK_DEPLOY_FIREWALL_WRITE_ENABLED:true}
   history:
     size: 10
   frontend:

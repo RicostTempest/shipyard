@@ -7,8 +7,6 @@ import javax.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -17,15 +15,16 @@ import java.util.concurrent.TimeUnit;
 /**
  * @author xiesong
  * @date 2026-08-13
- * @description 在发布结果落库后异步启动平台重启脚本
+ * @description 在发布结果落库后异步启动平台重启命令
  */
 @Slf4j
 @Service
 public class PlatformRestartLauncher {
 
-    private static final String POWERSHELL_SUFFIX = ".ps1";
-    private static final String BATCH_SUFFIX = ".bat";
-    private static final String COMMAND_SUFFIX = ".cmd";
+    private final DeploymentAdmissionService admission;
+
+    /** 创建平台重启器。 @param admission 更新期间的发布互斥控制 */
+    public PlatformRestartLauncher(DeploymentAdmissionService admission) { this.admission = admission; }
 
     private static final long RESTART_DELAY_MILLIS = 1500L;
     private static final boolean WINDOWS = System.getProperty("os.name", "")
@@ -39,32 +38,38 @@ public class PlatformRestartLauncher {
     });
 
     /**
-     * 校验并安排平台启动脚本在当前发布请求完成后执行。
+     * 校验并安排平台启动命令在当前发布请求完成后执行。
      *
-     * @param startupScript 启动脚本绝对路径
+     * @param startupCommand 完整启动命令，包含所需参数
      * @param deployedJar 已复制的平台 JAR 绝对路径
-     * @throws IllegalArgumentException 脚本或 JAR 不存在时抛出
+     * @throws IllegalArgumentException 命令无效或 JAR 不存在时抛出
      */
-    public void scheduleRestart(Path startupScript, Path deployedJar) {
-        validateRestart(startupScript, deployedJar);
-        Path normalizedScript = startupScript.toAbsolutePath().normalize();
+    public void scheduleRestart(String startupCommand, Path deployedJar) {
+        validateRestart(startupCommand, deployedJar);
+        String command = startupCommand;
         Path normalizedJar = deployedJar.toAbsolutePath().normalize();
-        restartExecutor.schedule(
-                () -> launch(normalizedScript, normalizedJar),
-                RESTART_DELAY_MILLIS,
-                TimeUnit.MILLISECONDS
-        );
+        admission.restartScheduled();
+        try {
+            restartExecutor.schedule(
+                    () -> launch(command, normalizedJar),
+                    RESTART_DELAY_MILLIS,
+                    TimeUnit.MILLISECONDS
+            );
+        } catch (RuntimeException ex) {
+            admission.restartFailed();
+            throw ex;
+        }
     }
 
     /**
-     * 在发布结果落库前校验自启动依赖文件。
+     * 在发布结果落库前校验完整命令和平台部署包。
      *
-     * @param startupScript 启动脚本绝对路径
+     * @param startupCommand 完整启动命令，包含所需参数
      * @param deployedJar 已复制的平台 JAR 绝对路径
-     * @throws IllegalArgumentException 脚本或 JAR 不存在时抛出
+     * @throws IllegalArgumentException 命令无效或 JAR 不存在时抛出
      */
-    public void validateRestart(Path startupScript, Path deployedJar) {
-        requireFile(startupScript, "启动脚本");
+    public void validateRestart(String startupCommand, Path deployedJar) {
+        PlatformStartupCommand.validate(startupCommand);
         requireFile(deployedJar, "平台部署包");
     }
 
@@ -83,44 +88,45 @@ public class PlatformRestartLauncher {
         return file.toAbsolutePath().normalize();
     }
 
-    private void launch(Path startupScript, Path deployedJar) {
-        String artifactName = deployedJar.getFileName().toString();
-        String applicationName = artifactName.toLowerCase(Locale.ROOT).endsWith(".jar")
-                ? artifactName.substring(0, artifactName.length() - 4)
-                : artifactName;
-        List<String> command = buildCommand(startupScript, applicationName, deployedJar);
+    void launch(String startupCommand, Path deployedJar) {
         Path logFile = deployedJar.getParent().resolve("quick-deploy-self-update.log");
         try {
-            ProcessBuilder processBuilder = new ProcessBuilder(command);
-            processBuilder.directory(startupScript.getParent().toFile());
+            appendStartupLog(logFile, "正在执行平台启动命令");
+            ProcessBuilder processBuilder = new ProcessBuilder(PlatformStartupCommand.shellCommand(startupCommand, WINDOWS));
+            processBuilder.directory(deployedJar.getParent().toFile());
             processBuilder.redirectErrorStream(true);
             processBuilder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
-            processBuilder.start();
-            log.info("Platform restart script started: script={}, application={}, jar={}",
-                    startupScript, applicationName, deployedJar);
+            Process process = startProcess(processBuilder);
+            restartExecutor.execute(() -> {
+                try {
+                    int exit = process.waitFor();
+                    appendStartupLog(logFile, "启动命令已退出，退出码 " + exit + (exit == 0 ? "；新版本启动状态仍需核验" : ""));
+                    if (exit != 0) {
+                        admission.restartFailed();
+                        log.error("Platform restart command failed with exit {}. See {}", exit, logFile);
+                    }
+                    // 命令成功返回并不证明新进程已接管，旧进程退出前保持准入锁。
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            log.info("Platform restart command started for jar={}. See {}", deployedJar, logFile);
         } catch (IOException | RuntimeException ex) {
-            log.error("Unable to start platform restart script: script={}, jar={}", startupScript, deployedJar, ex);
+            appendStartupLog(logFile, "无法启动平台命令: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            admission.restartFailed();
+            log.error("Unable to start platform restart command for jar={}. See {}", deployedJar, logFile, ex);
         }
     }
 
-    private List<String> buildCommand(Path startupScript, String applicationName, Path deployedJar) {
-        List<String> command = new ArrayList<>();
-        String scriptName = startupScript.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (!WINDOWS) {
-            command.add("/bin/sh");
-        } else if (scriptName.endsWith(POWERSHELL_SUFFIX)) {
-            command.add("powershell.exe");
-            command.add("-NoProfile");
-            command.add("-ExecutionPolicy");
-            command.add("Bypass");
-            command.add("-File");
-        } else if (scriptName.endsWith(BATCH_SUFFIX) || scriptName.endsWith(COMMAND_SUFFIX)) {
-            command.add("cmd.exe");
-            command.add("/c");
-        }
-        command.add(startupScript.toString());
-        command.add(applicationName);
-        command.add(deployedJar.toString());
-        return command;
+    private void appendStartupLog(Path file, String message) {
+        try {
+            Files.write(file, ("\n[" + java.time.LocalDateTime.now() + "] " + message + "\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException ex) { log.warn("Unable to append platform startup log", ex); }
+    }
+
+    Process startProcess(ProcessBuilder builder) throws IOException {
+        return builder.start();
     }
 }

@@ -67,6 +67,19 @@ public interface UploadedFileService extends IService<UploadedFile> {
     UploadedFile saveFile(MultipartFile file, Long configId);
 
     /**
+     * 保存上传文件及其打包来源。
+     *
+     * @param file 上传文件
+     * @param configId 部署配置 ID，可为空
+     * @param gitBranch 打包分支，可为空
+     * @param gitCommit 完整 Git 提交，可为空
+     * @param buildSource 打包来源标记
+     * @return 已保存的上传文件
+     * @throws IllegalArgumentException 文件或打包来源校验失败
+     */
+    UploadedFile saveFile(MultipartFile file, Long configId, String gitBranch, String gitCommit, String buildSource);
+
+    /**
      * 清理制品文件并更新删除状态。
      *
      * @param id 上传制品主键

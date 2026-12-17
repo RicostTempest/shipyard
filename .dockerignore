@@ -18,3 +18,15 @@ examples/**/dist
 vscode-quick-deploy/node_modules
 vscode-quick-deploy/dist
 vscode-quick-deploy/*.vsix
+
+# Console is embedded in the Maven-built JAR copied by the image.
+src/main/frontend/node_modules
+src/main/frontend/test-results
+src/main/resources/static/console
+
+# Project release files and import staging are runtime data.
+artifact
+.import-staging
+
+# Local environment images and installers.
+/environment-artifacts/

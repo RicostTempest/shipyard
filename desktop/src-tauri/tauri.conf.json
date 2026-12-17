@@ -28,12 +28,15 @@
   },
   "bundle": {
     "active": true,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
     "targets": [
       "nsis"
     ],
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "displayLanguageSelector": true
       }
     }

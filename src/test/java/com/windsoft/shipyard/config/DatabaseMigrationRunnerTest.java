@@ -35,6 +35,9 @@ class DatabaseMigrationRunnerTest {
         Path databasePath = temporaryDirectory.resolve("deploy.db");
         DataSource dataSource = dataSource(databasePath);
         createLegacyDatabase(dataSource);
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals("V0003__artifact_build_source_and_runtime.sql", PlatformDatabaseMigrations.bundled().apply(connection));
+        }
 
         UploadedFileMapper uploadedFileMapper = mock(UploadedFileMapper.class);
         when(uploadedFileMapper.findUnmatchedFiles()).thenReturn(Collections.emptyList());
@@ -53,6 +56,7 @@ class DatabaseMigrationRunnerTest {
             assertTrue(hasColumn(statement, "deploy_config", "frontend_preserve_paths"));
             assertTrue(hasColumn(statement, "uploaded_file", "config_id"));
             assertTrue(hasTable(statement, "deployment_task"));
+            assertEquals(3, PlatformDatabaseMigrations.currentVersion(connection));
 
             try (ResultSet resultSet = statement.executeQuery(
                     "SELECT name, file_pattern, command, deploy_path, deploy_type, code, frontend_preserve_paths "

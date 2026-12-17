@@ -1,6 +1,7 @@
 package com.windsoft.shipyard.entity;
 
 import com.baomidou.mybatisplus.annotation.FieldFill;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -64,6 +65,9 @@ public class DeployConfig {
     @NotBlank(message = "部署类型不能为空")
     @TableField("deploy_type")
     private String deployType;
+
+    @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    private Long currentArtifactFileId;
 
     @TableField(value = "frontend_preserve_paths", typeHandler = StringListJsonTypeHandler.class)
     private List<String> frontendPreservePaths;
@@ -150,11 +154,29 @@ public class DeployConfig {
     public enum DeployType {
         /** 后端制品发布。 */
         BACKEND("BACKEND", "后端部署"),
+        /** 平台 Java 脚本。 */
+        JAVA_SCRIPT("JAVA_SCRIPT", "Java 启动"),
+        /** 平台 Python 脚本。 */
+        PYTHON_SCRIPT("PYTHON_SCRIPT", "Python 启动"),
+        /** 自由脚本，运行实例由用户维护。 */
+        FREE_SCRIPT("FREE_SCRIPT", "自由脚本启动"),
+        /** 用户配置本地 Docker 镜像及启动参数。 */
+        DOCKER_COMMAND("DOCKER_COMMAND", "Docker 镜像启动"),
         /** 前端站点发布。 */
         FRONTEND("FRONTEND", "前端部署");
 
         private final String code;
         private final String label;
+
+        /** @return 是否使用平台提供的 Java 或 Python 脚本 */
+        public boolean isBuiltinScript() {
+            return this == JAVA_SCRIPT || this == PYTHON_SCRIPT;
+        }
+
+        /** @return 是否允许通过平台脚本采集实例身份 */
+        public boolean capturesScriptRuntime() {
+            return this == BACKEND || isBuiltinScript();
+        }
 
         public static DeployType fromCode(String code) {
             if (code == null || code.trim().isEmpty()) {

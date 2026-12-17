@@ -13,6 +13,8 @@ import com.windsoft.shipyard.dto.UploadedFileVO;
 import com.windsoft.shipyard.entity.DeployConfig;
 import com.windsoft.shipyard.service.DeployConfigService;
 import com.windsoft.shipyard.service.DeployHistoryService;
+import com.windsoft.shipyard.service.ProjectConsoleService;
+import com.windsoft.shipyard.service.DockerRunCommand;
 import com.windsoft.shipyard.service.UploadedFileService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -45,6 +47,7 @@ public class DeploymentConfigController {
     private final DeployConfigService configService;
     private final UploadedFileService fileService;
     private final DeployHistoryService historyService;
+    private final ProjectConsoleService projectConsole;
 
     /**
      * 查询全部部署配置。
@@ -64,7 +67,7 @@ public class DeploymentConfigController {
      */
     @GetMapping("/configs/{id}")
     public JsonResult<DeployConfigVO> get(@PathVariable Long id) {
-        return JsonResult.ok(ApiModelMapper.config(configService.requireConfig(id)));
+        return JsonResult.ok(ApiModelMapper.config(requireBusinessConfig(id)));
     }
 
     /**
@@ -86,7 +89,8 @@ public class DeploymentConfigController {
      */
     @PostMapping("/configs")
     public ResponseEntity<JsonResult<DeployConfigVO>> create(@Valid @RequestBody DeployConfigRequest request) {
-        DeployConfig config = configService.saveConfig(ApiModelMapper.toConfig(request));
+        requireBusinessCode(request.getCode());
+        DeployConfig config = projectConsole.saveConfiguredService(ApiModelMapper.toConfig(request), request.getParameterFile(), request.getProfile());
         return ResponseEntity.status(HttpStatus.CREATED).body(JsonResult.ok(ApiModelMapper.config(config)));
     }
 
@@ -99,10 +103,28 @@ public class DeploymentConfigController {
      */
     @PutMapping("/configs/{id}")
     public JsonResult<DeployConfigVO> update(@PathVariable Long id, @Valid @RequestBody DeployConfigRequest request) {
-        configService.requireConfig(id);
+        requireBusinessConfig(id);
         DeployConfig config = ApiModelMapper.toConfig(request);
         config.setId(id);
-        return JsonResult.ok(ApiModelMapper.config(configService.saveConfig(config)));
+        requireBusinessCode(config.getCode());
+        return JsonResult.ok(ApiModelMapper.config(projectConsole.saveConfiguredService(config, request.getParameterFile(), request.getProfile())));
+    }
+
+    /**
+     * 将 Docker run 命令拆解为可编辑的镜像与参数。
+     * @param request 原始 Docker run 命令
+     * @return 映射后的镜像、Docker 参数和容器命令参数
+     * @throws IllegalArgumentException 命令语法无效或选项不受支持
+     */
+    @PostMapping("/docker-run-options/parse")
+    public JsonResult<DockerRunCommand.Options> parseDockerRun(@RequestBody DockerRunParseRequest request) {
+        return JsonResult.ok(DockerRunCommand.parse(request.getCommand()));
+    }
+
+    /** 仅用于参数映射，无运行副作用。 */
+    @lombok.Data
+    public static class DockerRunParseRequest {
+        private String command;
     }
 
     /**
@@ -113,7 +135,7 @@ public class DeploymentConfigController {
      */
     @DeleteMapping("/configs/{id}")
     public JsonResult<Void> delete(@PathVariable Long id) {
-        configService.requireConfig(id);
+        requireBusinessConfig(id);
         configService.deleteConfig(id);
         return JsonResult.ok();
     }
@@ -126,7 +148,7 @@ public class DeploymentConfigController {
      */
     @GetMapping("/configs/{id}/files")
     public JsonResult<List<UploadedFileVO>> files(@PathVariable Long id) {
-        configService.requireConfig(id);
+        requireBusinessConfig(id);
         return JsonResult.ok(fileService.getFilesByConfigId(id, 5).stream()
                 .map(ApiModelMapper::file).collect(Collectors.toList()));
     }
@@ -141,7 +163,7 @@ public class DeploymentConfigController {
     @PostMapping("/configs/{id}/deployments/page")
     public JsonResult<PageVO<DeployHistoryVO>> historyPage(@PathVariable Long id,
                                                          @Valid @RequestBody DeploymentHistoryPageRequest request) {
-        configService.requireConfig(id);
+        requireBusinessConfig(id);
         return JsonResult.ok(PageVO.from(historyService.getDeploymentPageByConfigId(id, request)
                 .convert(ApiModelMapper::history)));
     }
@@ -161,5 +183,16 @@ public class DeploymentConfigController {
             result.setMatch(false);
         }
         return JsonResult.ok(result);
+    }
+    private DeployConfig requireBusinessConfig(Long id) {
+        DeployConfig config = configService.requireConfig(id);
+        requireBusinessCode(config.getCode());
+        return config;
+    }
+
+    private void requireBusinessCode(String code) {
+        if (com.windsoft.shipyard.service.PlatformUpdateSettingsService.CONFIG_CODE.equals(code)) {
+            throw new com.windsoft.shipyard.exception.ResourceNotFoundException("请在环境准备中执行平台更新");
+        }
     }
 }

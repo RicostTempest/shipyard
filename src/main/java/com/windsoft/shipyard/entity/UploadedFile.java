@@ -42,6 +42,10 @@ public class UploadedFile {
     @TableField("content_type")
     private String contentType;
 
+    private String gitBranch;
+    private String gitCommit;
+    private String buildSource;
+
     @TableField("config_id")
     private Long configId;
 

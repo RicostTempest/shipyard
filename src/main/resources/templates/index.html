@@ -38,6 +38,11 @@
             }
         }
     </script>
+    <style>
+        .masked-input {
+            -webkit-text-security: disc;
+        }
+    </style>
     <style type="text/tailwindcss">
         @layer utilities {
             .content-auto {
@@ -322,7 +327,7 @@
                     <p class="mt-2 text-sm leading-5 text-gray-500">浏览服务账号可访问的服务器文件，支持上传、下载、重命名、删除和 UTF-8 文本编辑。</p>
                 </div>
                 <div class="flex w-full max-w-md items-center gap-2">
-                    <input id="file-manager-token" type="password" autocomplete="off" placeholder="可选访问令牌" class="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary">
+                    <input id="file-manager-token" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="可选访问令牌" class="masked-input min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary">
                     <button id="file-manager-load" type="button" class="inline-flex items-center rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600"><i class="fa fa-refresh mr-1.5"></i>连接</button>
                 </div>
             </div>
@@ -430,7 +435,7 @@
                                             th:data-config-id="${config.id}" th:data-config-name="${config.name}">
                                         <i class="fa fa-heartbeat mr-1" aria-hidden="true"></i>运行
                                     </button>
-                                    <button class="edit-config-btn inline-flex h-7 items-center justify-center rounded-md border border-blue-200 px-2 py-1 text-xs text-blue-600 transition-colors hover:border-blue-300 hover:bg-blue-50"
+                                    <button th:if="${canEditProjectSettings}" class="edit-config-btn inline-flex h-7 items-center justify-center rounded-md border border-blue-200 px-2 py-1 text-xs text-blue-600 transition-colors hover:border-blue-300 hover:bg-blue-50"
                                             th:data-id="${config.id}">
                                         <i class="fa fa-pencil mr-1"></i>编辑
                                     </button>
@@ -2932,7 +2937,7 @@
         <button id="runtime-close" type="button" class="rounded-lg px-3 py-2 text-gray-500 hover:bg-gray-100" aria-label="关闭运行管理">关闭</button>
     </div>
     <div class="space-y-4 p-5">
-        <label class="block text-sm text-gray-700">运行管理令牌<input id="runtime-token" type="password" autocomplete="off" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" placeholder="QUICK_DEPLOY_RUNTIME_TOKEN"><span class="mt-1 block text-xs text-gray-500">仅保留在当前页面内存；关闭页面后清除。不配置令牌时服务端禁用运行管理。</span></label>
+        <label class="block text-sm text-gray-700">运行管理令牌<input id="runtime-token" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" class="masked-input mt-1 w-full rounded-md border border-gray-300 px-3 py-2" placeholder="QUICK_DEPLOY_RUNTIME_TOKEN"><span class="mt-1 block text-xs text-gray-500">仅保留在当前页面内存；关闭页面后清除。不配置令牌时服务端禁用运行管理。</span></label>
         <div class="rounded-lg border border-gray-200 bg-gray-50 p-3" aria-live="polite" aria-atomic="true">
             <div class="flex flex-wrap items-center gap-2"><span id="runtime-state" class="font-semibold text-gray-900">尚未读取</span><span id="runtime-health" class="text-sm text-gray-600">健康未知</span></div>
             <p id="runtime-identity" class="mt-1 break-all font-mono text-xs text-gray-500"></p><p id="runtime-message" class="mt-2 text-sm text-gray-600">输入令牌后点击读取状态。运行中不等于应用健康。</p>
@@ -2941,9 +2946,9 @@
             <button id="runtime-refresh" type="button" class="rounded-md border border-gray-300 px-3 py-2 text-sm hover:bg-gray-50">读取状态 / 健康</button>
             <button id="runtime-start" type="button" disabled class="rounded-md bg-primary px-3 py-2 text-sm text-white disabled:opacity-40">启动</button>
             <button id="runtime-stop" type="button" disabled class="rounded-md border border-red-200 px-3 py-2 text-sm text-red-600 disabled:opacity-40">停止</button>
-            <button id="runtime-unbind" type="button" disabled class="rounded-md border border-gray-300 px-3 py-2 text-sm disabled:opacity-40">解除绑定</button>
+            <button id="runtime-unbind" th:style="${canEditProjectSettings ? null : 'display:none'}" type="button" disabled class="rounded-md border border-gray-300 px-3 py-2 text-sm disabled:opacity-40">解除绑定</button>
         </div>
-        <details class="rounded-lg border border-gray-200 p-3" open>
+        <details th:style="${canEditProjectSettings ? null : 'display:none'}" class="rounded-lg border border-gray-200 p-3" open>
             <summary class="cursor-pointer text-sm font-medium text-gray-800">绑定 / 配置健康探针</summary>
             <form id="runtime-bind-form" class="mt-3 space-y-3">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2"><label class="block text-sm">实例类型<select id="runtime-type" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2"><option value="PROCESS">进程 PID</option><option value="CONTAINER">Docker 容器 ID / 名称</option></select></label><label class="block text-sm">运行实例 ID<input id="runtime-id" required maxlength="128" autocomplete="off" class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono" placeholder="PID、容器 ID 或精确名称"></label></div>
@@ -2972,15 +2977,18 @@
         byId('state').textContent = stateNames[status.state] || '状态未知';
         byId('health').textContent = healthNames[status.health] || status.health || '健康未知';
         byId('health').className = `text-sm ${status.health === 'HEALTHY' ? 'text-emerald-700' : status.health === 'UNHEALTHY' ? 'text-red-600' : 'text-gray-600'}`;
-        byId('identity').textContent = status.bound ? `${status.type === 'CONTAINER' ? '容器' : '进程'} · ${status.runtimeId}` : '';
-        byId('message').textContent = status.message || '';
+        byId('identity').textContent = [
+            status.bound && status.runtimeId ? `${status.type === 'CONTAINER' ? '容器' : '进程'} · ${status.runtimeId}` : '',
+            status.artifactName ? `当前资源包 · ${status.artifactName}` : ''
+        ].filter(Boolean).join(' / ');
+        byId('message').textContent = status.launchTask ? '已加入资源包启动队列，请稍后读取状态' : status.message || '';
         if (status.bound) { byId('type').value = status.type; byId('id').value = status.runtimeId; }
         byId('command').value = status.startCommand || '';
         byId('health-url').value = status.healthUrl || '';
         buttons();
     }
     function buttons() {
-        byId('start').disabled = busy || !latest || !latest.canStart;
+        byId('start').disabled = busy || !latest || !latest.canStart || !!latest.launchTask;
         byId('stop').disabled = busy || !latest || !latest.canStop;
         byId('unbind').disabled = busy || !latest || !latest.bound;
         byId('refresh').disabled = busy;
@@ -3021,7 +3029,10 @@
         dialog.showModal(); byId('token').value ? request() : byId('token').focus();
     }));
     byId('refresh').addEventListener('click', () => request());
-    byId('start').addEventListener('click', () => { if (confirm('确认启动此项目的绑定实例？进程模式将执行独立启动命令。')) request('POST', '/start'); });
+    byId('start').addEventListener('click', () => {
+        const message = latest?.artifactName ? `使用资源包 ${latest.artifactName} 启动项目？` : '确认启动此项目的绑定实例？';
+        if (confirm(message)) request('POST', '/start');
+    });
     byId('stop').addEventListener('click', () => { if (confirm('确认停止当前绑定实例？服务将暂时不可用，不会删除部署文件。')) request('POST', '/stop'); });
     byId('unbind').addEventListener('click', () => { if (confirm('仅解除此项目与实例的绑定，不会停止实例。是否继续？')) request('DELETE'); });
     byId('bind-form').addEventListener('submit', event => {

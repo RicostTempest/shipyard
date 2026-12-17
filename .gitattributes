@@ -1,0 +1,7 @@
+
+src/main/resources/runtime/*.sh text eol=lf
+src/main/resources/runtime/*.py text eol=lf
+src/main/frontend/public/shipyard-docker.sh text eol=lf
+src/main/frontend/public/shipyard-dbx-install.sh text eol=lf
+src/main/resources/db/V*.sql text eol=lf
+src/main/resources/db/platform-migrations.sha256 text eol=lf

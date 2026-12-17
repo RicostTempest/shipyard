@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.windsoft.shipyard.mapper.ServiceSqlProgressQueryMapper">
+    <select id="countCompleted" resultType="com.windsoft.shipyard.dto.ServiceSqlSchemaModels$Progress">
+        SELECT e.target_key AS targetKey, COUNT(DISTINCT e.script_id) AS completed
+        FROM service_sql_execution e
+        INNER JOIN service_sql_script s
+            ON s.id = e.script_id AND s.config_id = e.config_id AND s.sha256 = e.script_hash
+        WHERE e.config_id = #{configId} AND e.state = 'SUCCESS'
+        <choose>
+            <when test="targetKeys != null and !targetKeys.isEmpty()">
+                AND e.target_key IN
+                <foreach collection="targetKeys" item="key" open="(" separator="," close=")">
+                    #{key}
+                </foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        GROUP BY e.target_key
+    </select>
+</mapper>

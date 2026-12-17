@@ -30,7 +30,6 @@ public class DeployConfigRequest {
     private String command;
 
     /** 发布目标目录。 */
-    @NotBlank(message = "部署路径不能为空")
     private String deployPath;
 
     /** 命令执行器 AUTO、CMD、POWERSHELL、BASH 或 DIRECT。 */
@@ -40,9 +39,16 @@ public class DeployConfigRequest {
     /** 命令工作目录。 */
     private String workingDirectory;
 
-    /** 发布类型 BACKEND 或 FRONTEND。 */
-    @Pattern(regexp = "BACKEND|FRONTEND", message = "部署类型无效")
+    /** 发布类型，兼容存量部署配置。 */
+    @Pattern(regexp = "BACKEND|FRONTEND|DOCKER_COMMAND|JAVA_SCRIPT|PYTHON_SCRIPT|FREE_SCRIPT", message = "部署类型无效")
     private String deployType = "BACKEND";
+
+    /** 在保存服务时合并的 UTF-8 dotenv 参数文本。 */
+    @javax.validation.constraints.Size(max = 262144, message = "参数文件超过 256 KiB")
+    private String parameterFile;
+
+    /** 服务参数及启动脚本配置。省略时保留已有参数。 */
+    private ProjectConsoleSettings.ProjectProfile profile;
 
     /** 前端发布时保留的服务器相对路径。 */
     private List<String> frontendPreservePaths;

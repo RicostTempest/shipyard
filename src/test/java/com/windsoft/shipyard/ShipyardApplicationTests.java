@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @description 发布平台启动与类型化 Mapper 查询回归测试
  */
 @SpringBootTest(properties = {
+        "app.auth.enabled=false",
+        "app.platform-update.store=target/test-data/ShipyardApplicationTests-platform-defaults.json",
         "app.database.require-existing=false",
         "spring.datasource.url=jdbc:sqlite:target/test-data/shipyard-tests.db",
         "app.upload-dir=target/test-data/uploads"
@@ -41,6 +43,9 @@ class ShipyardApplicationTests {
 
     @Autowired
     private DeploymentTaskMapper deploymentTaskMapper;
+
+    @Autowired
+    private com.windsoft.shipyard.service.DeploymentTaskService deploymentTaskService;
 
     @Test
     void contextLoads() {
@@ -96,6 +101,85 @@ class ShipyardApplicationTests {
         assertNull(deploymentTaskMapper.selectById("old-task"));
         assertEquals(cutoff, deploymentTaskMapper.selectById("boundary-task").getFinishTime());
         assertNotNull(deploymentTaskMapper.selectById("unfinished-task"));
+    }
+
+    @Test
+    void recentTasksExpireByFinishTimeWithoutHidingActiveOrMoreThanFiveCompletions() {
+        LocalDateTime now = LocalDateTime.now();
+        task("recent-window-expired", now.minusMinutes(31));
+        task("recent-window-long-running", null);
+        for (int index = 0; index < 6; index++) {
+            String taskId = "recent-window-completed-" + index;
+            task(taskId, now.minusMinutes(index + 1));
+            DeploymentTask record = deploymentTaskMapper.selectById(taskId);
+            record.setCreateTime(now.minusHours(2));
+            deploymentTaskMapper.updateById(record);
+        }
+        java.util.List<com.windsoft.shipyard.dto.DeploymentTaskStatus> tasks = deploymentTaskService.recentTasks();
+        assertTrue(tasks.stream().noneMatch(value -> "recent-window-expired".equals(value.getTaskId())));
+        assertTrue(tasks.stream().anyMatch(value -> "recent-window-long-running".equals(value.getTaskId())));
+        assertEquals(6L, tasks.stream().filter(value -> value.getTaskId().startsWith("recent-window-completed-")).count());
+    }
+
+    @Autowired
+    private com.windsoft.shipyard.mapper.DeployConfigMapper configMapper;
+
+    @Autowired
+    private com.windsoft.shipyard.service.DeployConfigService configService;
+
+    @Autowired
+    private com.windsoft.shipyard.service.PlatformUpdateMonitorService updateMonitor;
+
+    @Test
+    void platformUpdatesAppearOnlyInSettingsAndSurviveOrdinaryTaskCleanup() {
+        com.windsoft.shipyard.entity.DeployConfig config = new com.windsoft.shipyard.entity.DeployConfig();
+        config.setCode(com.windsoft.shipyard.service.PlatformUpdateSettingsService.CONFIG_CODE);
+        config.setName("平台自身更新");
+        config.setDeployType("backend");
+        config.setFilePattern(".*\\.jar");
+        config.setDeployPath("target/test-data");
+        config.setCommand("echo test");
+        config.setCommandExecutor("AUTO");
+        configMapper.insert(config);
+        UploadedFile internal = uploadedFile("platform-update.jar", config.getId(), UploadedFile.FileStatus.DEPLOYED);
+        UploadedFile business = uploadedFile("business.jar", 101L, UploadedFile.FileStatus.DEPLOYED);
+        UploadedFile unmatched = uploadedFile("unmatched.jar", null, UploadedFile.FileStatus.UN_DEPLOYED);
+        DeployHistory internalHistory = history("platform-history", config.getId());
+        internalHistory.setLogPath("persisted update output");
+        deployHistoryMapper.updateById(internalHistory);
+        DeployHistory normalHistory = history("business-history", 101L);
+        task("platform-private-task", LocalDateTime.now().minusDays(10));
+        DeploymentTask update = deploymentTaskMapper.selectById("platform-private-task");
+        update.setConfigId(config.getId());
+        update.setFileId(internal.getId());
+        update.setFileName("platform-update.jar");
+        update.setDeploymentId(internalHistory.getId());
+        deploymentTaskMapper.updateById(update);
+        task("business-recent-task", LocalDateTime.now());
+
+        assertTrue(configService.getAllConfigs().stream().noneMatch(value -> config.getId().equals(value.getId())));
+        assertTrue(configService.getConfigById(config.getId()).isPresent());
+        List<UploadedFile> files = uploadedFileMapper.findByStatusOrderByUploadTimeDesc();
+        assertTrue(files.stream().noneMatch(value -> internal.getId().equals(value.getId())));
+        assertTrue(files.stream().anyMatch(value -> business.getId().equals(value.getId())));
+        assertTrue(files.stream().anyMatch(value -> unmatched.getId().equals(value.getId())));
+        assertTrue(uploadedFileMapper.findRecentMatchedFiles(10).stream().noneMatch(value -> internal.getId().equals(value.getId())));
+        assertTrue(deployHistoryMapper.findByOrderByDeployTimeDesc().stream().noneMatch(value -> internalHistory.getId().equals(value.getId())));
+        assertTrue(deployHistoryMapper.findRecentByDeployTimeDesc(10).stream().anyMatch(value -> normalHistory.getId().equals(value.getId())));
+        assertTrue(deploymentTaskService.recentTasks().stream().noneMatch(value -> "platform-private-task".equals(value.getTaskId())));
+        assertTrue(deploymentTaskService.recentTasks().stream().anyMatch(value -> "business-recent-task".equals(value.getTaskId())));
+        deploymentTaskMapper.deleteFinishedBefore(System.currentTimeMillis() - java.util.concurrent.TimeUnit.DAYS.toMillis(7));
+        assertNotNull(deploymentTaskMapper.selectById("platform-private-task"));
+        java.util.Map<String, Object> activity = updateMonitor.activity();
+        assertTrue(((Number) activity.get("startedAt")).longValue() > 0);
+        List<?> records = (List<?>) activity.get("records");
+        assertEquals(1, records.size());
+        assertEquals("task:platform-private-task", ((java.util.Map<?, ?>) records.get(0)).get("id"));
+        assertEquals("persisted update output", updateMonitor.logs("task:platform-private-task").trim());
+        org.junit.jupiter.api.Assertions.assertThrows(com.windsoft.shipyard.exception.ResourceNotFoundException.class,
+                () -> updateMonitor.logs("task:business-recent-task"));
+        org.junit.jupiter.api.Assertions.assertThrows(com.windsoft.shipyard.exception.ResourceNotFoundException.class,
+                () -> updateMonitor.logs("history:" + normalHistory.getId()));
     }
 
     private UploadedFile uploadedFile(String name, Long configId, UploadedFile.FileStatus status) {

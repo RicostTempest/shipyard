@@ -2,6 +2,8 @@ package com.windsoft.shipyard.controller;
 
 import com.windsoft.base.core.response.JsonResult;
 import com.windsoft.shipyard.dto.FileManagerContent;
+import com.windsoft.shipyard.dto.LogTailSnapshot;
+import com.windsoft.shipyard.dto.FileManagerCreateRequest;
 import com.windsoft.shipyard.dto.FileManagerEntry;
 import com.windsoft.shipyard.dto.FileManagerRenameRequest;
 import com.windsoft.shipyard.dto.FileManagerWriteRequest;
@@ -49,6 +51,19 @@ public class FileManagerController {
     private String configuredToken;
 
     /**
+     * 在服务器已有目录下创建空文件或子目录。
+     * @param request 父目录、名称与类型
+     * @param token 文件管理令牌
+     * @return 新建条目
+     */
+    @PostMapping("/entries")
+    public ResponseEntity<JsonResult<FileManagerEntry>> create(@Valid @RequestBody FileManagerCreateRequest request,
+            @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
+        checkToken(token);
+        return ResponseEntity.status(HttpStatus.CREATED).body(JsonResult.ok(fileManagerService.create(request.getPath(),request.getName(),request.isDirectory())));
+    }
+
+    /**
      * 查询服务器文件系统根目录。
      *
      * @param token 文件管理令牌
@@ -72,6 +87,19 @@ public class FileManagerController {
                                                       @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
         checkToken(token);
         return JsonResult.ok(fileManagerService.list(path));
+    }
+
+    /**
+     * 读取日志末尾 100 行；沿用文件管理登录与令牌校验。
+     * @param path 日志绝对路径
+     * @param token 文件管理令牌
+     * @return 有界日志快照
+     */
+    @GetMapping("/tail")
+    public JsonResult<LogTailSnapshot> tail(@RequestParam String path,
+            @RequestHeader(value = TOKEN_HEADER, required = false) String token) {
+        checkToken(token);
+        return JsonResult.ok(fileManagerService.tail(path));
     }
 
     /**
@@ -169,6 +197,7 @@ public class FileManagerController {
     }
 
     private void checkToken(String providedToken) {
+        if (com.windsoft.shipyard.service.ConsoleIdentity.signedIn()) { return; }
         String expected = configuredToken == null ? "" : configuredToken.trim();
         if (expected.isEmpty()) {
             return;

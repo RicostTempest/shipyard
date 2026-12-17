@@ -12,81 +12,36 @@ import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 
 /**
  * @author xiesong
  * @date 2026-11-15
- * @description 执行 SQLite 旧库兼容迁移与中断任务收口
+ * @description 启动后收口中断任务并补齐旧上传记录的服务归属
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class DatabaseMigrationRunner implements ApplicationRunner {
 
-    private static final String CONFIG_TABLE = "deploy_config";
-    private static final String CONFIG_CODE_COLUMN = "code";
-    private static final String PRESERVE_PATHS_COLUMN = "frontend_preserve_paths";
-
     private final DataSource dataSource;
     private final UploadedFileMapper uploadedFileMapper;
     private final DeployConfigService deployConfigService;
 
     /**
-     * 执行 SQLite 幂等结构迁移并收口重启中断任务。
+     * 平台数据库迁移提交后，收口重启中断任务并补齐旧上传记录的服务归属。
      *
      * @param args Spring Boot 启动参数
      */
     @Override
     public void run(ApplicationArguments args) {
-        ensureUploadedFileConfigColumn();
-        ensureDeployConfigCodeColumn();
-        ensureFrontendPreservePathsColumn();
-        ensureDeploymentTaskTable();
         markInterruptedDeploymentTasks();
+        executeMigration("UPDATE service_sql_execution SET state = 'INTERRUPTED', "
+                + "error = '平台重启，执行结果未知，请核查数据库后决定是否重试', "
+                + "finished_at = strftime('%s','now') * 1000 WHERE state IN ('PENDING','RUNNING')",
+                "Failed to close interrupted service SQL executions");
         backfillUploadedFileConfigRelation();
-    }
-
-    private void ensureDeployConfigCodeColumn() {
-        if (!hasColumn(CONFIG_TABLE, CONFIG_CODE_COLUMN)) {
-            executeMigration(
-                    "ALTER TABLE deploy_config ADD COLUMN code TEXT",
-                    "Failed to add deploy config code column"
-            );
-        }
-        executeMigration(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uk_deploy_config_code ON deploy_config(code) "
-                        + "WHERE code IS NOT NULL AND code <> ''",
-                "Failed to create deploy config code index"
-        );
-    }
-
-    private void ensureFrontendPreservePathsColumn() {
-        if (hasColumn(CONFIG_TABLE, PRESERVE_PATHS_COLUMN)) {
-            return;
-        }
-
-        executeMigration(
-                "ALTER TABLE deploy_config ADD COLUMN frontend_preserve_paths TEXT NOT NULL DEFAULT '[\"config.js\"]'",
-                "Failed to add frontend preserve paths column"
-        );
-    }
-
-    private void ensureDeploymentTaskTable() {
-        executeMigration(
-                "CREATE TABLE IF NOT EXISTS deployment_task ("
-                        + "task_id TEXT PRIMARY KEY, file_id INTEGER NOT NULL, config_id INTEGER NOT NULL, "
-                        + "file_name TEXT NOT NULL, state TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, "
-                        + "message TEXT, error TEXT, deployment_id INTEGER, create_time TIMESTAMP NOT NULL, "
-                        + "update_time TIMESTAMP NOT NULL, finish_time TIMESTAMP)",
-                "Failed to create deployment task table"
-        );
-        executeMigration(
-                "CREATE INDEX IF NOT EXISTS idx_deployment_task_update_time ON deployment_task(update_time)",
-                "Failed to create deployment task index"
-        );
     }
 
     private void markInterruptedDeploymentTasks() {
@@ -100,48 +55,12 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
         );
     }
 
-    private boolean hasColumn(String tableName, String columnName) {
-        try (Connection connection = dataSource.getConnection();
-             Statement statement = connection.createStatement();
-             ResultSet resultSet = statement.executeQuery("PRAGMA table_info(" + tableName + ")")) {
-            while (resultSet.next()) {
-                if (columnName.equalsIgnoreCase(resultSet.getString("name"))) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (Exception ex) {
-            throw new RuntimeException("Failed to inspect database table: " + tableName, ex);
-        }
-    }
-
     private void executeMigration(String sql, String errorMessage) {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (Exception ex) {
             throw new RuntimeException(errorMessage, ex);
-        }
-    }
-
-    private void ensureUploadedFileConfigColumn() {
-        try (Connection connection = dataSource.getConnection();
-             Statement statement = connection.createStatement();
-             ResultSet resultSet = statement.executeQuery("PRAGMA table_info(uploaded_file)")) {
-            boolean hasConfigId = false;
-            while (resultSet.next()) {
-                if ("config_id".equalsIgnoreCase(resultSet.getString("name"))) {
-                    hasConfigId = true;
-                    break;
-                }
-            }
-
-            if (!hasConfigId) {
-                log.info("Adding config_id column to uploaded_file table");
-                statement.execute("ALTER TABLE uploaded_file ADD COLUMN config_id INTEGER");
-            }
-        } catch (Exception ex) {
-            throw new RuntimeException("Failed to migrate uploaded_file table", ex);
         }
     }
 

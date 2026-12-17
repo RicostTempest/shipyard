@@ -1,5 +1,7 @@
 package com.windsoft.shipyard.controller;
 
+import com.windsoft.shipyard.dto.ArtifactBuildSource;
+
 import com.windsoft.shipyard.dto.DeploymentTaskStatus;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.windsoft.base.core.response.PageQuery;
@@ -58,6 +60,8 @@ public class ApiController {
     private final DeploymentTaskService deploymentTaskService;
     private final AgentReleaseEventService agentReleaseEventService;
     private final PlatformUpdateSettingsService platformUpdateSettingsService;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.windsoft.shipyard.service.ProjectConsoleService projectConsoleService;
 
     /**
      * 查询平台面向自动化客户端开放的发布能力。
@@ -76,6 +80,8 @@ public class ApiController {
         capabilities.put("sha256Verification", true);
         capabilities.put("agentReleaseEvents", true);
         capabilities.put("platformUpdateMonitor", true);
+        capabilities.put("platformUpdateAdminOnly", true);
+        capabilities.put("projectLogQuery", true);
         capabilities.put("fileManagement", true);
         capabilities.put("fileManagementApiBasePath", "/api/v2/file-manager");
         capabilities.put("instanceId", INSTANCE_ID);
@@ -276,6 +282,8 @@ public class ApiController {
      * @param sha256 客户端计算的制品SHA-256
      * @param deploymentArgs 客户端已拼接的 sh 启动参数，替换命令中的 {{DEPLOY_ARGS}}，省略时为空
      * @param source 发起发布的智能体或自动化客户端标识
+     * @param gitBranch 可选打包分支
+     * @param gitCommit 可选完整 Git 提交
      * @return 已创建的异步发布任务
      * @throws ResponseStatusException 配置无效、摘要不一致或任务创建失败时抛出
      */
@@ -285,10 +293,14 @@ public class ApiController {
             @RequestParam String deployConfig,
             @RequestParam String sha256,
             @RequestParam(required = false) String deploymentArgs,
-            @RequestParam(required = false) String source) {
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String gitBranch,
+            @RequestParam(required = false) String gitCommit) {
         DeployConfig config = requireDeployConfig(deployConfig);
+        requireBusinessConfig(config.getId());
         try {
-            DeploymentCommandArguments.validate(config, deploymentArgs);
+            DeploymentCommandArguments.validate(config, deploymentArgs,
+                    projectConsoleService != null && !projectConsoleService.command(config.getId()).isEmpty());
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
         }
@@ -296,7 +308,9 @@ public class ApiController {
 
         UploadedFile uploadedFile = null;
         try {
-            uploadedFile = fileService.saveFile(file, config.getId());
+            uploadedFile = gitBranch == null && gitCommit == null ? fileService.saveFile(file, config.getId())
+                    : fileService.saveFile(file, config.getId(), gitBranch, gitCommit,
+                            "tauri-workbench".equals(source) ? ArtifactBuildSource.WORKBENCH : ArtifactBuildSource.MANUAL);
             DeploymentTaskStatus taskStatus = deploymentTaskService.startDeployment(
                     uploadedFile.getId(),
                     config.getId(),
@@ -333,6 +347,7 @@ public class ApiController {
             @RequestParam Long fileId,
             @RequestParam Long configId) {
         try {
+            requireBusinessConfig(configId);
             DeployHistory deployment = historyService.createDeployment(fileId, configId);
             return ResponseEntity.status(HttpStatus.CREATED).body(deployment);
         } catch (DeployHistoryServiceImpl.DeploymentExecutionException ex) {
@@ -342,11 +357,19 @@ public class ApiController {
         }
     }
 
+    /**
+     * 从兼容入口发起普通项目异步发布，平台更新仅接受独立更新入口。
+     * @param fileId 已上传制品主键
+     * @param configId 普通项目配置主键
+     * @return HTTP 202 的异步任务或参数错误
+     * @throws ResponseStatusException 请求指向平台内部更新配置时抛出
+     */
     @PostMapping("/deploy/async")
     public ResponseEntity<?> deployApplicationAsync(
             @RequestParam Long fileId,
             @RequestParam Long configId) {
         try {
+            requireBusinessConfig(configId);
             DeploymentTaskStatus taskStatus = deploymentTaskService.startDeployment(fileId, configId);
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(taskStatus);
         } catch (IllegalArgumentException | DeployHistoryServiceImpl.DeploymentExecutionException ex) {
@@ -378,11 +401,18 @@ public class ApiController {
         }
     }
 
+    /**
+     * 订阅普通部署任务进度，拒绝旧链接将平台更新内容带回任务气泡。
+     * @param taskId 普通部署任务标识
+     * @return 实时任务事件流
+     * @throws ResponseStatusException 任务不存在或属于独立平台更新业务
+     */
     @GetMapping(value = "/deploy/progress/{taskId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter subscribeDeploymentProgress(@PathVariable String taskId) {
         if (!deploymentTaskService.exists(taskId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Deployment task not found: " + taskId);
         }
+        deploymentTaskService.getTask(taskId).ifPresent(task -> requireBusinessConfig(task.getConfigId()));
         return deploymentTaskService.subscribe(taskId);
     }
 
@@ -395,6 +425,8 @@ public class ApiController {
     @GetMapping("/deploy/tasks/{taskId}")
     public ResponseEntity<DeploymentTaskStatus> getDeploymentTask(@PathVariable String taskId) {
         return deploymentTaskService.getTask(taskId)
+                .filter(task -> !configService.getConfigById(task.getConfigId()).map(config ->
+                    com.windsoft.shipyard.service.PlatformUpdateSettingsService.CONFIG_CODE.equals(config.getCode())).orElse(false))
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
@@ -499,5 +531,12 @@ public class ApiController {
 
     private String formatDateTime(LocalDateTime dateTime) {
         return dateTime == null ? "" : DISPLAY_TIME_FORMATTER.format(dateTime);
+    }
+    private void requireBusinessConfig(Long configId) {
+        configService.getConfigById(configId).ifPresent(config -> {
+            if (com.windsoft.shipyard.service.PlatformUpdateSettingsService.CONFIG_CODE.equals(config.getCode())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请在环境准备中执行平台更新");
+            }
+        });
     }
 }

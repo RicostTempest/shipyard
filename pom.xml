@@ -16,10 +16,18 @@
 
     <properties>
         <java.version>8</java.version>
+        <npm.executable>npm</npm.executable>
+        <commons-lang3.version>3.16.0</commons-lang3.version>
         <mybatis-plus.version>3.5.3.1</mybatis-plus.version>
     </properties>
 
     <dependencies>
+        <!-- Java 8 compatible native host metrics; do not substitute JVM heap for RAM. -->
+        <dependency>
+            <groupId>com.github.oshi</groupId>
+            <artifactId>oshi-core</artifactId>
+            <version>6.6.5</version>
+        </dependency>
         <!-- Spring Boot Starters -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -33,6 +41,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
+
+        <!-- On-demand JDBC connections, independent of Shipyard's SQLite datasource. -->
+        <dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId><version>9.7.0</version><scope>runtime</scope></dependency>
+        <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>42.7.14</version><scope>runtime</scope></dependency>
+        <dependency><groupId>com.oracle.database.jdbc</groupId><artifactId>ojdbc8</artifactId><version>21.24.0.0</version><scope>runtime</scope></dependency>
 
         <!-- MyBatis-Plus -->
         <dependency>
@@ -58,7 +71,13 @@
         <dependency>
             <groupId>commons-io</groupId>
             <artifactId>commons-io</artifactId>
-            <version>2.13.0</version>
+            <version>2.16.1</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.27.1</version>
         </dependency>
 
         <!-- Lombok -->
@@ -92,6 +111,26 @@
         </dependency>
     </dependencies>
 
+    <profiles>
+        <profile>
+            <id>windows-npm</id>
+            <activation><os><family>Windows</family></os></activation>
+            <properties><npm.executable>npm.cmd</npm.executable></properties>
+        </profile>
+        <profile>
+            <id>vue-console</id>
+            <activation><property><name>!skipFrontend</name></property></activation>
+            <build><plugins><plugin>
+                <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.1.0</version>
+                <configuration><workingDirectory>${project.basedir}/src/main/frontend</workingDirectory></configuration>
+                <executions>
+                    <execution><id>console-install</id><phase>generate-resources</phase><goals><goal>exec</goal></goals><configuration><executable>${npm.executable}</executable><arguments><argument>ci</argument><argument>--no-audit</argument><argument>--no-fund</argument></arguments></configuration></execution>
+                    <execution><id>console-build</id><phase>generate-resources</phase><goals><goal>exec</goal></goals><configuration><executable>${npm.executable}</executable><arguments><argument>run</argument><argument>build</argument></arguments></configuration></execution>
+                </executions>
+            </plugin></plugins></build>
+        </profile>
+    </profiles>
+
     <build>
         <finalName>shipyard-server</finalName>
         <resources>
@@ -107,6 +146,9 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution><id>shipyard-build-info</id><goals><goal>build-info</goal></goals></execution>
+                </executions>
                 <configuration>
                     <excludes>
                         <exclude>

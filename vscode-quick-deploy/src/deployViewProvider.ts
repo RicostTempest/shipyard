@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import selectStyles from "../../src/main/frontend/public/select.css";
 
 export type DeployViewPhase = "idle" | "running" | "success" | "error";
 
@@ -159,7 +160,8 @@ export class QuickDeployViewProvider implements vscode.WebviewViewProvider, vsco
     const csp = [
       "default-src 'none'",
       `style-src ${webview.cspSource} 'nonce-${nonce}'`,
-      `script-src 'nonce-${nonce}'`
+      `script-src 'nonce-${nonce}'`,
+      "img-src data:"
     ].join("; ");
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -169,8 +171,22 @@ export class QuickDeployViewProvider implements vscode.WebviewViewProvider, vsco
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <title>Shipyard</title>
   <style nonce="${nonce}">
+    ${selectStyles}
     * { box-sizing: border-box; }
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --select-surface: var(--vscode-dropdown-background);
+      --select-text: var(--vscode-dropdown-foreground);
+      --select-border: var(--vscode-dropdown-border, var(--vscode-widget-border));
+      --select-hover-border: var(--vscode-focusBorder);
+      --select-focus: var(--vscode-focusBorder);
+      --select-muted: var(--vscode-descriptionForeground);
+      --select-active-surface: var(--vscode-list-activeSelectionBackground);
+      --select-active-text: var(--vscode-list-activeSelectionForeground);
+      --select-hover-surface: var(--vscode-list-hoverBackground);
+      --select-radius: 6px;
+      --select-font-size: 13px;
+    }
     body {
       margin: 0;
       color: var(--vscode-foreground);
@@ -201,15 +217,7 @@ export class QuickDeployViewProvider implements vscode.WebviewViewProvider, vsco
     .section-title h2 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
     .field-label { display: block; margin-bottom: 6px; color: var(--vscode-descriptionForeground); font-size: 11px; }
     .platform-label { margin-top: 10px; }
-    select {
-      width: 100%;
-      min-height: 30px;
-      padding: 4px 28px 4px 8px;
-      color: var(--vscode-dropdown-foreground);
-      background: var(--vscode-dropdown-background);
-      border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border));
-      border-radius: 3px;
-    }
+    select { width: 100%; }
     .project-details {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(70px, .65fr);

@@ -26,6 +26,10 @@ public class UploadedFileVO {
     /** 上传时的媒体类型。 */
     private String contentType;
 
+    private String gitBranch;
+    private String gitCommit;
+    private String buildSource;
+
     /** 部署配置主键。 */
     private Long configId;
 

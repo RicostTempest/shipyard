@@ -13,6 +13,8 @@ import java.util.Optional;
  * @description 部署配置查询、解析与维护能力
  */
 public interface DeployConfigService extends IService<DeployConfig> {
+    String UNBOUND_JAVA_PATTERN = ".*\\.jar$";
+    String UNBOUND_PYTHON_PATTERN = ".*\\.(whl|tar|tar\\.gz|tgz)$";
     /**
      * 获取管理操作必需的部署配置。
      *
@@ -85,10 +87,10 @@ public interface DeployConfigService extends IService<DeployConfig> {
      */
     void deleteConfig(Long id);
     /**
-     * 匹配可处理指定文件名的部署配置。
+     * 按文件名确定唯一的自动发布目标，优先使用精确绑定。
      *
      * @param fileName 原始制品文件名
-     * @return 匹配配置，未匹配时为空
+     * @return 唯一的匹配配置，无匹配或目标有歧义时为空
      */
     DeployConfig findMatchingConfig(String fileName);
 }

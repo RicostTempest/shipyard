@@ -8,24 +8,33 @@ import com.windsoft.shipyard.entity.UploadedFile;
 import com.windsoft.shipyard.mapper.DeploymentTaskMapper;
 import com.windsoft.shipyard.service.DeploymentTaskService;
 import com.windsoft.shipyard.service.DeployHistoryService;
+import com.windsoft.shipyard.service.ProjectRuntimeService;
 import com.windsoft.shipyard.service.UploadedFileService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import javax.annotation.PreDestroy;
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.ArrayList;
+import java.util.Collections;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -43,15 +52,19 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
     private static final long SSE_TIMEOUT_MILLIS = 30L * 60L * 1000L;
     private static final long HEARTBEAT_SECONDS = 15L;
     private static final long TASK_RETENTION_MINUTES = 10L;
+    private static final long RECENT_TASK_WINDOW_MINUTES = 30L;
     private static final long PERSISTED_TASK_RETENTION_DAYS = 7L;
     private static final long IDLE_WORKER_TIMEOUT_SECONDS = 60L;
 
+    private final com.windsoft.shipyard.service.DeploymentAdmissionService admission;
     private final DeployHistoryService deployHistoryService;
     private final UploadedFileService uploadedFileService;
     private final DeploymentTaskMapper deploymentTaskMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ProjectRuntimeService runtimeService;
     private final ExecutorService taskExecutor = new ThreadPoolExecutor(
-            0, Integer.MAX_VALUE, IDLE_WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS,
-            new SynchronousQueue<>(), new CustomizableThreadFactory("shipyard-deployment-"),
+            1, 1, IDLE_WORKER_TIMEOUT_SECONDS, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(1000), new CustomizableThreadFactory("shipyard-deployment-"),
             new ThreadPoolExecutor.AbortPolicy());
     private final ScheduledExecutorService scheduler = new ScheduledThreadPoolExecutor(
             2, new CustomizableThreadFactory("shipyard-task-scheduler-"));
@@ -66,10 +79,13 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
      * @param deployHistoryService 部署执行与历史服务
      * @param uploadedFileService 上传文件服务
      * @param deploymentTaskMapper 部署任务数据访问接口
+     * @param admission 发布互斥准入控制器
      */
     public DeploymentTaskServiceImpl(DeployHistoryService deployHistoryService,
                                      UploadedFileService uploadedFileService,
-                                     DeploymentTaskMapper deploymentTaskMapper) {
+                                     DeploymentTaskMapper deploymentTaskMapper,
+                                     com.windsoft.shipyard.service.DeploymentAdmissionService admission) {
+        this.admission = admission;
         this.deployHistoryService = deployHistoryService;
         this.uploadedFileService = uploadedFileService;
         this.deploymentTaskMapper = deploymentTaskMapper;
@@ -103,6 +119,45 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
      */
     @Override
     public DeploymentTaskStatus startDeployment(Long fileId, Long configId, String deploymentArgs) {
+        return submit(fileId, configId, deploymentArgs, null, false);
+    }
+
+    /**
+     * 使用当前原包启动，执行前重新核对项目的资源包及实例状态。
+     * @param configId 项目配置主键
+     * @param restart 是否替换已运行的实例
+     * @return 已入队的资源包启动任务
+     * @throws ResponseStatusException 当前包不可用或项目已有部署任务
+     */
+    @Override
+    public DeploymentTaskStatus startArtifactLaunch(Long configId, boolean restart) {
+        Long fileId = runtimeService.artifactForLaunch(configId, restart);
+        return submit(fileId, configId, "", () -> runtimeService.prepareArtifactLaunch(configId, fileId, restart), false);
+    }
+
+    /**
+     * 入队并保留用户显式选择的可启动资源包。
+     *
+     * @param configId 服务配置主键
+     * @param fileId 所选资源包主键
+     * @return 已持久化的启动任务
+     * @throws ResponseStatusException 资源不可用或服务已有任务时抛出
+     */
+    @Override
+    public DeploymentTaskStatus startSelectedArtifact(Long configId, Long fileId) {
+        runtimeService.validateSelectedArtifact(configId, fileId);
+        return submit(fileId, configId, "", () -> runtimeService.prepareSelectedArtifact(configId, fileId), true);
+    }
+
+    private DeploymentTaskStatus submit(Long fileId, Long configId, String deploymentArgs, Runnable prepareLaunch,
+                                        boolean selectedArtifact) {
+        synchronized (admission) {
+        if (prepareLaunch != null) {
+            Long active = deploymentTaskMapper.selectCount(new LambdaQueryWrapper<DeploymentTask>()
+                    .eq(DeploymentTask::getConfigId, configId).in(DeploymentTask::getState, "PENDING", "RUNNING"));
+            if (active != null && active > 0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "此服务已有排队或正在执行的部署任务");
+        }
         UploadedFile file = uploadedFileService.getFileById(fileId)
                 .orElseThrow(() -> new IllegalArgumentException("未找到待发布文件，请刷新页面后重试"));
 
@@ -114,23 +169,31 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
                 file.getName(),
                 "PENDING",
                 0,
-                "发布任务已创建",
+                prepareLaunch == null ? "已加入队列，等待顺序发布" : "已加入队列，等待启动资源包",
                 false,
                 null,
+                null,
+                System.currentTimeMillis(),
                 null
         );
-        if (deploymentTaskMapper.insert(toEntity(status)) != 1) {
-            throw new IllegalStateException("部署任务创建失败");
+        admission.reserve(taskId, configId);
+        try {
+            if (deploymentTaskMapper.insert(toEntity(status)) != 1) throw new IllegalStateException("部署任务创建失败");
+        } catch (RuntimeException ex) {
+            admission.release(taskId);
+            throw ex;
         }
         tasks.put(taskId, status);
 
         try {
-            taskExecutor.submit(() -> runDeployment(taskId, fileId, configId, deploymentArgs));
+            taskExecutor.submit(() -> runDeployment(taskId, fileId, configId, deploymentArgs, prepareLaunch, selectedArtifact));
         } catch (RuntimeException ex) {
+            admission.release(taskId);
             updateStatus(taskId, "FAILED", 100, "部署任务提交失败", true, null, ex.getMessage());
             throw ex;
         }
         return status;
+        }
     }
 
     /**
@@ -192,29 +255,93 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
         return persisted == null ? Optional.empty() : Optional.of(toStatus(persisted));
     }
 
+    /**
+     * 查询当前 FIFO 队列与最近三十分钟结束的任务，避免隐藏仍在执行的长任务。
+     * @return 排队、执行中及结束时间位于近三十分钟内的任务
+     */
+    @Override
+    public List<DeploymentTaskStatus> recentTasks() {
+        List<DeploymentTaskStatus> result = new ArrayList<>();
+        deploymentTaskMapper.selectList(new LambdaQueryWrapper<DeploymentTask>()
+                .in(DeploymentTask::getState, "PENDING", "RUNNING")
+                .notInSql(DeploymentTask::getConfigId, "SELECT id FROM deploy_config WHERE code = 'quick-deploy-platform'")
+                .orderByAsc(DeploymentTask::getCreateTime, DeploymentTask::getTaskId))
+                .forEach(task -> result.add(toStatus(task)));
+        long cutoff = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(RECENT_TASK_WINDOW_MINUTES);
+        deploymentTaskMapper.selectList(new LambdaQueryWrapper<DeploymentTask>()
+                .notIn(DeploymentTask::getState, "PENDING", "RUNNING")
+                .ge(DeploymentTask::getFinishTime, cutoff)
+                .notInSql(DeploymentTask::getConfigId, "SELECT id FROM deploy_config WHERE code = 'quick-deploy-platform'")
+                .orderByDesc(DeploymentTask::getFinishTime, DeploymentTask::getTaskId))
+                .forEach(task -> result.add(toStatus(task)));
+        return result;
+    }
+
+    /**
+     * 返回内存实时日志，或已持久化的完整部署输出。
+     * @param taskId 任务标识
+     * @return 对应任务日志，不包含其他任务内容
+     * @throws IllegalArgumentException 任务不存在时抛出
+     */
+    @Override
+    public List<DeploymentLogEvent> logs(String taskId) {
+        DeploymentTaskStatus status = getTask(taskId)
+                .orElseThrow(() -> new IllegalArgumentException("部署任务不存在"));
+        List<DeploymentLogEvent> live = taskLogs.get(taskId);
+        if (live != null && !live.isEmpty()) {
+            return new ArrayList<>(live);
+        }
+        String output = status.getDeploymentId() == null ? null : deployHistoryService
+                .getDeploymentById(status.getDeploymentId()).map(DeployHistory::getLogPath).orElse(null);
+        if (output == null || output.trim().isEmpty()) {
+            output = status.getError();
+        }
+        return output == null || output.isEmpty() ? Collections.emptyList()
+                : Collections.singletonList(new DeploymentLogEvent(taskId, output, 0L));
+    }
+
+    /** 停止部署队列和任务定时器。 */
     @PreDestroy
     public void shutdown() {
         taskExecutor.shutdownNow();
         scheduler.shutdownNow();
     }
 
-    private void runDeployment(String taskId, Long fileId, Long configId, String deploymentArgs) {
+    private void runDeployment(String taskId, Long fileId, Long configId, String deploymentArgs,
+                               Runnable prepareLaunch, boolean selectedArtifact) {
         try {
-            updateStatus(taskId, "RUNNING", 5, "正在初始化发布任务", false, null, null);
-            DeployHistory history = deployHistoryService.createDeployment(fileId, configId,
-                    (progress, message) -> updateStatus(taskId, "RUNNING", progress, message, false, null, null),
-                    line -> publishLog(taskId, line), deploymentArgs);
-
-            updateStatus(taskId, "SUCCESS", 100, "发布完成", true, history.getId(), null);
+            admission.beginExecution(taskId);
+            BiConsumer<Integer, String> progress = (percent, message) ->
+                    updateStatus(taskId, "RUNNING", percent, message, false, null, null);
+            Consumer<String> output = line -> publishLog(taskId, line);
+            if (prepareLaunch != null) {
+                progress.accept(5, "正在核对启动资源包");
+                prepareLaunch.run();
+                if (selectedArtifact) {
+                    deployHistoryService.launchSelectedArtifact(fileId, configId, progress, output);
+                } else {
+                    deployHistoryService.launchCurrentArtifact(fileId, configId, progress, output);
+                }
+                updateStatus(taskId, "SUCCESS", 100,
+                        selectedArtifact ? "所选资源包已启动" : "当前资源包已启动", true, null, null);
+            } else {
+                progress.accept(5, "正在初始化发布任务");
+                DeployHistory history = deployHistoryService.createDeployment(fileId, configId, progress, output, deploymentArgs);
+                updateStatus(taskId, "SUCCESS", 100, "发布完成", true, history.getId(), null);
+            }
         } catch (Exception ex) {
             log.error("Deployment task {} failed", taskId, ex);
             String friendlyError = resolveFriendlyError(ex);
+            publishLog(taskId, friendlyError);
+            Long failedHistoryId = ex instanceof DeployHistoryServiceImpl.DeploymentExecutionException
+                    ? ((DeployHistoryServiceImpl.DeploymentExecutionException) ex).getDeploymentId() : null;
             try {
-                updateStatus(taskId, "FAILED", 100, friendlyError, true, null, friendlyError);
+                updateStatus(taskId, "FAILED", 100, friendlyError, true, failedHistoryId, friendlyError);
             } catch (Exception persistenceException) {
                 log.error("Failed to persist terminal state for deployment task {}", taskId, persistenceException);
             }
         } finally {
+            admission.release(taskId);
             scheduler.schedule(() -> cleanupTask(taskId), TASK_RETENTION_MINUTES, TimeUnit.MINUTES);
         }
     }
@@ -225,6 +352,8 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
             if (current instanceof DeployHistoryServiceImpl.DeploymentExecutionException) {
                 return ((DeployHistoryServiceImpl.DeploymentExecutionException) current).getUserMessage();
             }
+            if (current instanceof ResponseStatusException && ((ResponseStatusException) current).getReason() != null)
+                return ((ResponseStatusException) current).getReason();
             if (current.getMessage() != null && !current.getMessage().trim().isEmpty()) {
                 return current.getMessage();
             }
@@ -249,6 +378,9 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
         status.setProgress(progress);
         status.setMessage(message);
         status.setCompleted(completed);
+        if (completed && status.getFinishedAt() == null) {
+            status.setFinishedAt(System.currentTimeMillis());
+        }
         if (deploymentId != null) {
             status.setDeploymentId(deploymentId);
         }
@@ -371,7 +503,9 @@ public class DeploymentTaskServiceImpl implements DeploymentTaskService {
                 task.getMessage(),
                 completed,
                 task.getDeploymentId(),
-                task.getError()
+                task.getError(),
+                task.getCreateTime() == null ? null : task.getCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                task.getFinishTime() == null ? null : task.getFinishTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         );
     }
 

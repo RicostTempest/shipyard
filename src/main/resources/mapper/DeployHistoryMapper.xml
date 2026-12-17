@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.windsoft.shipyard.mapper.DeployHistoryMapper">
+    <resultMap id="projectReleaseState" type="com.windsoft.shipyard.dto.ProjectReleaseState">
+        <id property="configId" column="config_id"/>
+        <result property="baselineContentType" column="baseline_content_type"/>
+        <result property="independentUpdate" column="independent_update"/>
+    </resultMap>
+
+    <select id="selectProjectReleaseStates" resultMap="projectReleaseState">
+        WITH successful AS (
+            SELECT h.config_id,
+                   MAX(h.id) AS latest_id,
+                   MAX(CASE
+                       WHEN substr(f.content_type, 1, length(#{releasePrefix})) = #{releasePrefix}
+                           THEN h.id
+                       END) AS baseline_id
+            FROM deploy_history h
+            INNER JOIN deploy_config c ON c.id = h.config_id
+            LEFT JOIN uploaded_file f ON f.id = h.file_id AND f.config_id = h.config_id
+            WHERE h.status = 'SUCCESS' AND c.code &lt;&gt; 'quick-deploy-platform'
+            GROUP BY h.config_id
+        )
+        SELECT s.config_id,
+               baseline_file.content_type AS baseline_content_type,
+               CASE WHEN s.latest_id &gt; s.baseline_id THEN 1 ELSE 0 END AS independent_update
+        FROM successful s
+        INNER JOIN deploy_history baseline ON baseline.id = s.baseline_id
+        INNER JOIN uploaded_file baseline_file ON baseline_file.id = baseline.file_id
+    </select>
+
+    <select id="isProtectedArtifact" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM deploy_config c
+            WHERE c.current_artifact_file_id = #{fileId}
+        ) OR EXISTS (
+            SELECT 1
+            FROM deploy_history h
+            INNER JOIN deploy_config c ON c.id = h.config_id
+            WHERE h.file_id = #{fileId}
+              AND h.status = 'SUCCESS'
+              AND c.current_artifact_file_id IS NULL
+              AND c.deploy_type IN ('BACKEND', 'JAVA_SCRIPT', 'PYTHON_SCRIPT')
+              AND c.code &lt;&gt; 'quick-deploy-platform'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM deploy_history newer
+                  WHERE newer.config_id = h.config_id
+                    AND newer.status = 'SUCCESS'
+                    AND newer.id &gt; h.id
+              )
+        ) OR EXISTS (
+            SELECT 1
+            FROM deployment_task t
+            WHERE t.file_id = #{fileId} AND t.state IN ('PENDING', 'RUNNING')
+        )
+    </select>
+</mapper>

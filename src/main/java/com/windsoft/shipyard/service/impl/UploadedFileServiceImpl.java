@@ -1,28 +1,31 @@
 package com.windsoft.shipyard.service.impl;
 
+import com.windsoft.shipyard.dto.ArtifactBuildSource;
+
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.windsoft.shipyard.entity.DeployConfig;
 import com.windsoft.shipyard.entity.UploadedFile;
 import com.windsoft.shipyard.mapper.UploadedFileMapper;
 import com.windsoft.shipyard.service.DeployConfigService;
+import com.windsoft.shipyard.service.ReleaseArtifact;
+import com.windsoft.shipyard.service.RuntimeArtifactService;
 import com.windsoft.shipyard.service.UploadedFileService;
 import com.windsoft.shipyard.service.frontend.FrontendDeploymentException;
 import com.windsoft.shipyard.service.frontend.FrontendDeploymentService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FilenameUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -46,21 +49,26 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
 
     private final DeployConfigService deployConfigService;
     private final FrontendDeploymentService frontendDeploymentService;
+    private final com.windsoft.shipyard.service.ProjectResourceStorage projectResourceStorage;
+    private final RuntimeArtifactService runtimeArtifacts;
 
     /**
      * 创建上传文件服务。
      *
      * @param deployConfigService 部署配置服务
      * @param frontendDeploymentService 前端 ZIP 上传校验服务
+     * @param projectResourceStorage 项目资源目录与路径安全校验
+     * @param runtimeArtifacts 当前运行及排队资源的保护检查
      */
     public UploadedFileServiceImpl(DeployConfigService deployConfigService,
-                                   FrontendDeploymentService frontendDeploymentService) {
+                                   FrontendDeploymentService frontendDeploymentService,
+                                   com.windsoft.shipyard.service.ProjectResourceStorage projectResourceStorage,
+                                   RuntimeArtifactService runtimeArtifacts) {
         this.deployConfigService = deployConfigService;
         this.frontendDeploymentService = frontendDeploymentService;
+        this.projectResourceStorage = projectResourceStorage;
+        this.runtimeArtifacts = runtimeArtifacts;
     }
-
-    @Value("${app.upload-dir}")
-    private String uploadDir;
 
     @Override
     public List<UploadedFile> getAllFiles() {
@@ -110,6 +118,25 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public UploadedFile saveFile(MultipartFile file, Long configId) {
+        return saveFile(file, configId, null, null, null);
+    }
+
+    /**
+     * 保存上传文件并关联打包来源。
+     *
+     * @param file 上传文件
+     * @param configId 部署配置 ID，可按文件名自动匹配
+     * @param gitBranch 打包分支，可为空
+     * @param gitCommit 完整 Git 提交，可为空
+     * @param buildSource 打包来源标记
+     * @return 已保存的上传文件
+     * @throws IllegalArgumentException 文件或打包来源校验失败
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public UploadedFile saveFile(MultipartFile file, Long configId, String gitBranch, String gitCommit, String buildSource) {
+        UploadedFile uploadedFile = new UploadedFile();
+        ArtifactBuildSource.apply(uploadedFile, gitBranch, gitCommit, buildSource);
         Path filePath = null;
         try {
             String originalFileName = file.getOriginalFilename();
@@ -118,10 +145,12 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
             }
 
             DeployConfig matchedConfig = resolveUploadConfig(originalFileName, configId);
+            if (DeployConfig.DeployType.DOCKER_COMMAND.getCode().equals(matchedConfig.getDeployType())) {
+                throw new IllegalArgumentException("Docker 服务使用镜像，请从服务设置或镜像仓库导入");
+            }
             validateFrontendUploadName(originalFileName, matchedConfig);
 
-            String dateDir = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-            Path uploadPath = Paths.get(uploadDir, dateDir);
+            Path uploadPath = projectResourceStorage.directory("artifact", matchedConfig.getCode());
             if (!Files.exists(uploadPath)) {
                 Files.createDirectories(uploadPath);
             }
@@ -136,11 +165,12 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
                 frontendDeploymentService.validateArchiveForUpload(filePath);
             }
 
-            UploadedFile uploadedFile = new UploadedFile();
             uploadedFile.setName(originalFileName);
             uploadedFile.setSize(file.getSize());
             uploadedFile.setPath(filePath.toString());
-            uploadedFile.setContentType(file.getContentType());
+            String contentType = file.getContentType();
+            uploadedFile.setContentType(contentType != null && contentType.startsWith(ReleaseArtifact.CONTENT_TYPE_PREFIX)
+                    ? "application/octet-stream" : contentType);
             uploadedFile.setConfigId(matchedConfig.getId());
             uploadedFile.setUploadTime(LocalDateTime.now());
             uploadedFile.setStatus(UploadedFile.FileStatus.UN_DEPLOYED.getValue());
@@ -164,7 +194,7 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
         if (configId == null) {
             DeployConfig matchedConfig = deployConfigService.findMatchingConfig(originalFileName);
             if (matchedConfig == null) {
-                throw new IllegalArgumentException("未匹配到可用的发布配置，上传已取消");
+                throw new IllegalArgumentException("未匹配到唯一的发布服务，上传已取消");
             }
             return matchedConfig;
         }
@@ -211,16 +241,28 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
                 .sorted(Comparator.comparing(UploadedFile::getUploadTime).reversed())
                 .skip(MAX_HISTORY_FILES_PER_CONFIG)
                 .map(UploadedFile::getId)
-                .forEach(this::deleteFile);
+                .forEach(this::deleteIfUnprotected);
     }
 
+    /**
+     * 清理未被当前运行版本和异步任务占用的资源文件。
+     * @param id 上传文件主键
+     * @throws ResponseStatusException 该资源仍用于项目启动或排队任务
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteFile(Long id) {
+        if (!deleteIfUnprotected(id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该资源包正用于服务启动或部署任务，暂时无法删除");
+        }
+    }
+
+    private boolean deleteIfUnprotected(Long id) {
         UploadedFile file = baseMapper.selectById(id);
         if (file == null || UploadedFile.FileStatus.isDeleted(file.getStatus())) {
-            return;
+            return true;
         }
+        if (runtimeArtifacts.isProtected(id)) return false;
 
         try {
             Path filePath = Paths.get(file.getPath());
@@ -231,6 +273,7 @@ public class UploadedFileServiceImpl extends ServiceImpl<UploadedFileMapper, Upl
 
         file.setStatus(UploadedFile.FileStatus.DELETED.getValue());
         baseMapper.updateById(file);
+        return true;
     }
 
     @Override

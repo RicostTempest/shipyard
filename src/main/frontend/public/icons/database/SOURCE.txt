@@ -1,0 +1,6 @@
+DBX database icons: mysql.svg, postgres.svg, oracle.svg
+Upstream: https://github.com/t8y2/dbx
+Revision: e8f3e31e5caa9c43af3d267c0da569738c996d6e
+Source: apps/desktop/public/icons/database/
+Redistributed without modification. See DBX-LICENSE.txt and DBX-NOTICE.txt.
+Database product names and logos remain the property of their respective owners.

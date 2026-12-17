@@ -3,6 +3,7 @@ package com.windsoft.shipyard.controller;
 import com.windsoft.shipyard.entity.DeployConfig;
 import com.windsoft.shipyard.entity.DeployHistory;
 import com.windsoft.shipyard.entity.UploadedFile;
+import com.windsoft.shipyard.service.CenterCapabilities;
 import com.windsoft.shipyard.service.DeployConfigService;
 import com.windsoft.shipyard.service.DeployHistoryService;
 import com.windsoft.shipyard.service.PlatformUpdateSettingsService;
@@ -31,9 +32,19 @@ public class MainController {
 
     private static final DateTimeFormatter DISPLAY_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+    private final CenterCapabilities center;
     private final DeployConfigService configService;
     private final UploadedFileService fileService;
     private final DeployHistoryService historyService;
+
+    /**
+     * 打开 Vue 3 控制台，不进行服务端模板渲染。
+     * @return 控制台静态入口
+     */
+    @GetMapping({"/", "/console", "/console/"})
+    public String console() {
+        return "forward:/console/index.html";
+    }
 
     /**
      * 加载首页数据并隐藏平台自身更新的内部部署配置。
@@ -41,8 +52,9 @@ public class MainController {
      * @param model 首页模板数据模型
      * @return 首页模板名称
      */
-    @GetMapping("/")
+    @GetMapping("/legacy")
     public String index(Model model) {
+        model.addAttribute("canEditProjectSettings", center.hasFullAccess());
         List<DeployConfig> configs = configService.getAllConfigs().stream()
                 .filter(config -> !PlatformUpdateSettingsService.CONFIG_CODE.equals(config.getCode()))
                 .collect(Collectors.toList());

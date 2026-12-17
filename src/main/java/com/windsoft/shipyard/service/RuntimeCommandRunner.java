@@ -51,9 +51,22 @@ public class RuntimeCommandRunner {
      * @throws IllegalStateException 无法启动、超时、输出超限或线程中断
      */
     public Result run(List<String> command, Path directory, int timeoutSeconds) {
+        return run(command, directory, timeoutSeconds, java.util.Collections.emptyMap());
+    }
+
+    /** 执行参数数组并传入环境，避免环境值被 shell 解释。
+     * @param command 参数数组
+     * @param directory 工作目录
+     * @param timeoutSeconds 超时秒数
+     * @param environment 项目环境变量
+     * @return 命令执行结果
+     * @throws IllegalStateException 执行失败
+     */
+    public Result run(List<String> command, Path directory, int timeoutSeconds, java.util.Map<String,String> environment) {
         Process process = null;
         try {
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+            builder.environment().putAll(environment);
             if (directory != null) { builder.directory(directory.toFile()); }
             process = builder.start();
             final InputStream stream = process.getInputStream();

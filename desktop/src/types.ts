@@ -18,6 +18,8 @@ export interface Project {
   arguments?: string;
 }
 export interface ProjectBinding {
+  logObservationEnabled?: boolean;
+  logTimezone?: string;
   deploymentArgumentTemplate?: string;
   deploymentParameterValues?: Record<string, string>;
   centerId: string;
@@ -96,14 +98,14 @@ export interface BuildLog {
   line: string;
   stream: string;
 }
-export type View = "workspace" | "cloud" | "scripts" | "centers" | "projects" | "worktrees" | "mcp";
+export type View = "workspace" | "cloud" | "scripts" | "centers" | "projects" | "worktrees" | "mcp" | "platform-update";
 export type Editor = {
-  kind: "script" | "center" | "cloud" | "project";
+  kind: "script" | "center" | "cloud" | "project" | "release-login";
   id?: string;
 };
 
 export interface McpStatus {
-  enabled: boolean; running: boolean; port: number; url: string;
+  enabled: boolean; running: boolean;
   error?: string; codexConfig: string;
 }
 export interface SharedReleaseJob {

@@ -91,12 +91,15 @@ public class RuntimeNativeAdapter {
     /**
      * 根据完整 ID、唯一短 ID 或明确容器名称查询 Docker 状态。
      * @param id 容器 ID 或不带斜线的精确容器名称
-     * @return 容器完整身份与 Docker 健康状态
+     * @return 容器完整身份与 Docker 健康状态，明确不存在时返回 null
      * @throws Exception CLI、daemon 或容器读取失败时抛出，不误报为停止
      */
     public Identity container(String id) throws Exception {
         if (id == null || !id.matches(CONTAINER_REFERENCE_PATTERN)) { throw new IllegalArgumentException(RUNTIME_MESSAGE_21); }
         RuntimeCommandRunner.Result result = runner.run(Arrays.asList("docker", "container", "inspect", id), null, 6);
+        if (result.getExitCode() != 0 && result.getOutput() != null
+                && result.getOutput().trim().matches("(?is)(?:\\[\\]\\s*)?(?:Error(?::| response from daemon:)\\s*)?"
+                + "No such (?:container|object):\\s*/?" + java.util.regex.Pattern.quote(id))) return null;
         requireSuccess(result);
         JsonNode nodes = objectMapper.readTree(result.getOutput());
         if (!nodes.isArray() || nodes.size() != 1) { throw new IllegalStateException(RUNTIME_MESSAGE_20); }
@@ -111,7 +114,11 @@ public class RuntimeNativeAdapter {
         if (state.path(DOCKER_RUNNING).asBoolean() && !state.path(DOCKER_PAUSED).asBoolean() && !state.path(DOCKER_RESTARTING).asBoolean()) { status = STATE_RUNNING; }
         else if (DOCKER_EXITED.equals(dockerState) || DOCKER_CREATED.equals(dockerState)) { status = STATE_STOPPED; }
         else { status = "UNKNOWN"; }
-        return new Identity(fullId, fullId + "|" + node.path("Created").asText(), status, health);
+        String name = node.path("Name").asText().replaceFirst("^/", "");
+        JsonNode labels = node.path("Config").path("Labels");
+        String project = "1".equals(labels.path("io.pywork.managed").asText())
+                ? labels.path("io.pywork.project").asText("") : "";
+        return new Identity(fullId, fullId + "|" + node.path("Created").asText(), status, health, name, project);
     }
 
     /**
@@ -147,6 +154,10 @@ public class RuntimeNativeAdapter {
         String hostname = System.getenv("HOSTNAME");
         if (!start && hostname != null && hostname.matches(CONTAINER_ID_PATTERN) && id.startsWith(hostname)) { throw new IllegalArgumentException(RUNTIME_MESSAGE_4); }
         Identity current = container(id);
+        if (current == null) {
+            if (!start) return;
+            throw new IllegalArgumentException("容器已不存在");
+        }
         if (!fingerprint.equals(current.getFingerprint())) { throw new IllegalArgumentException(RUNTIME_MESSAGE_3); }
         RuntimeCommandRunner.Result result = start
                 ? runner.run(Arrays.asList("docker", "container", "start", id), null, 20)
@@ -157,6 +168,45 @@ public class RuntimeNativeAdapter {
     private void requirePid(String id) {
         if (id == null || !id.matches(PROCESS_ID_PATTERN) || Long.parseLong(id) <= 1 || Long.parseLong(id) > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("PID 必须为 2 至 2147483647 的整数");
+        }
+    }
+
+    /**
+     * 核验当前容器创建身份后获取最近 100 行输出；固定命令参数，不执行 shell。
+     * @param id 已解析的完整容器 ID
+     * @param fingerprint 已保存的创建身份
+     * @return 合并的标准输出和标准错误日志
+     * @throws Exception 容器身份变化、命令超时或日志超过安全上限时抛出
+     */
+    public String logs(String id, String fingerprint) throws Exception {
+        Identity current = container(id);
+        if (current == null || !fingerprint.equals(current.getFingerprint())) { throw new IllegalArgumentException(RUNTIME_MESSAGE_3); }
+        RuntimeCommandRunner.Result result = runner.run(Arrays.asList("docker", "logs", "--tail", "100", "--timestamps", id), null, 6);
+        requireSuccess(result);
+        return result.getOutput();
+    }
+
+    /**
+     * 通过固定参数列表读取指定时间窗口的容器日志，绝不拼接 Shell。
+     * @param id 已解析完整容器 ID
+     * @param fingerprint 已保存的创建身份
+     * @param since 带时区起始时间
+     * @param until 带时区结束时间
+     * @return 该窗口日志；超出执行器 128 KiB 上限时显式失败
+     * @throws Exception 容器身份变化、命令失败或输出超限时抛出
+     */
+    public String logs(String id, String fingerprint, String since, String until) throws Exception {
+        Identity current = container(id);
+        if (current == null || !fingerprint.equals(current.getFingerprint())) { throw new IllegalArgumentException(RUNTIME_MESSAGE_3); }
+        String start = java.time.OffsetDateTime.parse(since).toInstant().toString();
+        String end = java.time.OffsetDateTime.parse(until).toInstant().toString();
+        try {
+            RuntimeCommandRunner.Result result = runner.run(Arrays.asList("docker", "logs", "--timestamps", "--since", start,
+                    "--until", end, id), null, 6);
+            requireSuccess(result);
+            return result.getOutput();
+        } catch (IllegalStateException ex) {
+            throw new IllegalStateException("容器日志读取失败、超时或输出超限，请缩小时间窗口后重试", ex);
         }
     }
 
@@ -176,5 +226,18 @@ public class RuntimeNativeAdapter {
         private final String fingerprint;
         private final String state;
         private final String health;
+        private final String containerName;
+        private final String managedProject;
+
+        /**
+         * 创建不含容器归属的进程或兼容实例快照。
+         * @param id 原生实例标识
+         * @param fingerprint 可验证创建身份
+         * @param state 实例状态
+         * @param health 健康检查状态
+         */
+        public Identity(String id, String fingerprint, String state, String health) {
+            this(id, fingerprint, state, health, null, null);
+        }
     }
 }

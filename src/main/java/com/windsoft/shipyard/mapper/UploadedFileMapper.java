@@ -23,6 +23,8 @@ public interface UploadedFileMapper extends BaseMapper<UploadedFile> {
      */
     default List<UploadedFile> findByStatusOrderByUploadTimeDesc() {
         return selectList(new LambdaQueryWrapper<UploadedFile>()
+                .and(query -> query.isNull(UploadedFile::getConfigId).or()
+                        .notInSql(UploadedFile::getConfigId, "SELECT id FROM deploy_config WHERE code = 'quick-deploy-platform'"))
                 .ne(UploadedFile::getStatus, UploadedFile.FileStatus.DELETED.getValue())
                 .orderByDesc(UploadedFile::getUploadTime).orderByDesc(UploadedFile::getId));
     }
@@ -35,6 +37,7 @@ public interface UploadedFileMapper extends BaseMapper<UploadedFile> {
      */
     default List<UploadedFile> findRecentMatchedFiles(@Param("limit") int limit) {
         return selectList(new LambdaQueryWrapper<UploadedFile>()
+                .notInSql(UploadedFile::getConfigId, "SELECT id FROM deploy_config WHERE code = 'quick-deploy-platform'")
                 .isNotNull(UploadedFile::getConfigId)
                 .ne(UploadedFile::getStatus, UploadedFile.FileStatus.DELETED.getValue())
                 .orderByDesc(UploadedFile::getUploadTime).orderByDesc(UploadedFile::getId)

@@ -24,6 +24,17 @@ public final class DeploymentCommandArguments {
      * @throws IllegalArgumentException 参数过长、含空字符或命令未预留参数入口时抛出
      */
     public static void validate(DeployConfig config, String deploymentArgs) {
+        validate(config,deploymentArgs,false);
+    }
+
+    /**
+     * 校验本次参数是否可由服务器模板或已验证的内置脚本接收。
+     * @param config 发布配置，平台自身更新始终禁止客户端参数
+     * @param deploymentArgs 客户端生成的启动参数片段，可为空
+     * @param managedScript 是否已选择并验证服务器内置脚本
+     * @throws IllegalArgumentException 参数无效或无接收入口
+     */
+    public static void validate(DeployConfig config, String deploymentArgs, boolean managedScript) {
         String args = deploymentArgs == null ? "" : deploymentArgs;
         if (args.length() > MAX_LENGTH || args.indexOf(NULL_CHARACTER) >= 0) {
             throw new IllegalArgumentException("启动参数不能包含空字符，且长度不能超过32768个字符");
@@ -32,7 +43,7 @@ public final class DeploymentCommandArguments {
             if (PlatformUpdateSettingsService.CONFIG_CODE.equals(config.getCode())) {
                 throw new IllegalArgumentException("平台自身更新不支持客户端启动参数");
             }
-            if (config.getCommand() == null || !config.getCommand().contains(PLACEHOLDER)) {
+            if (!managedScript && (config.getCommand() == null || !config.getCommand().contains(PLACEHOLDER))) {
                 throw new IllegalArgumentException("请在发布中心的启动命令中预留 " + PLACEHOLDER + " 参数入口");
             }
         }
