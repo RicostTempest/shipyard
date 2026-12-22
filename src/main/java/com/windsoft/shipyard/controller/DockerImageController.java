@@ -2,8 +2,15 @@ package com.windsoft.shipyard.controller;
 
 import com.windsoft.base.core.response.JsonResult;
 import com.windsoft.shipyard.service.DockerImageService;
+import com.windsoft.shipyard.service.ImageArtifactStore;
 import com.windsoft.shipyard.service.PythonBaseImageService;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.PathVariable;
 import java.util.List;
 import java.util.Map;
 import lombok.Getter;
@@ -28,6 +35,42 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/v2/docker-images")
 public class DockerImageController {
     private final DockerImageService images;
+    private final ImageArtifactStore artifacts;
+
+    /** 查询仓库中独立于本机 Docker 的镜像归档。 */
+    @GetMapping("/artifacts")
+    public JsonResult<List<ImageArtifactStore.Artifact>> artifacts() throws IOException {
+        return JsonResult.ok(artifacts.list());
+    }
+
+    /** 下载单标签离线归档，供其他中心复用。 */
+    @GetMapping("/artifacts/{sha}/download")
+    public ResponseEntity<FileSystemResource> download(@PathVariable String sha) throws IOException {
+        Path path = artifacts.download(sha);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(Files.size(path))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=shipyard-" + sha + ".tar")
+                .body(new FileSystemResource(path));
+    }
+
+    /** 保存已加载的镜像，核对用户选择的完整镜像 ID。 */
+    @PostMapping("/artifacts")
+    public JsonResult<ImageArtifactStore.Artifact> capture(@RequestBody RemoveRequest request) throws IOException {
+        return JsonResult.ok(artifacts.capture(request.getReference(), request.getId()));
+    }
+
+    /** 只恢复本机缺失的标签。 */
+    @PostMapping("/artifacts/restore")
+    public JsonResult<ImageArtifactStore.Artifact> restore(@RequestBody RestoreRequest request) throws IOException {
+        return JsonResult.ok(artifacts.restore(request.getSha256()));
+    }
+
+    /** 镜像归档选择。 */
+    @Getter
+    @Setter
+    public static class RestoreRequest {
+        private String sha256;
+    }
+
     private final PythonBaseImageService transfers;
 
     /** 查询当前服务器 Docker 镜像。

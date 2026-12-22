@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.*;
 import java.nio.file.*;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -20,14 +24,98 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Service
 public class PythonDependencyRepository {
-    private static final long MAX_PACKAGE = 500L * 1024 * 1024;
+    static final long MAX_PACKAGE = 500L * 1024 * 1024;
     private final Path settingsFile;
     private final ObjectMapper mapper;
     private Settings settings = new Settings();
     private int readers;
     private boolean platformMigration;
+    private byte[] pipDigest;
+    private byte[] environmentDigest;
+
+    private Path pipPolicy() {
+        Path path = settingsFile.resolveSibling(settingsFile.getFileName() + ".pip");
+        noLinks(path);
+        return path;
+    }
+
+    private static byte[] digestBasic(String token) {
+        return digestCredential(Base64.getEncoder().encodeToString(
+                ("__token__:" + token).getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static byte[] digestCredential(String encoded) {
+        try { return MessageDigest.getInstance("SHA-256").digest(encoded.getBytes(StandardCharsets.US_ASCII)); }
+        catch (NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
+    }
+
+    @Value("${app.wheelhouse.token:}")
+    synchronized void configurePipAccess(String token) {
+        environmentDigest = token.trim().isEmpty() ? null : digestBasic(token);
+        pipDigest = null;
+        try {
+            Path path = pipPolicy();
+            if (Files.notExists(path)) {
+                pipDigest = environmentDigest;
+                return;
+            }
+            if (!Files.isRegularFile(path) || Files.size(path) > 128) throw new IOException("安装源配置无效");
+            String value = new String(Files.readAllBytes(path), StandardCharsets.US_ASCII);
+            if ("disabled".equals(value)) return;
+            if (environmentDigest != null || "environment".equals(value)) {
+                pipDigest = environmentDigest;
+                return;
+            }
+            byte[] digest = Base64.getDecoder().decode(value);
+            if (digest.length != 32) throw new IOException("安装源摘要无效");
+            pipDigest = digest;
+        } catch (IOException | IllegalArgumentException error) {
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("pip 访问配置不可读，安装源保持关闭", error);
+        }
+    }
+
+    /** 对外响应状态，关闭时不向未认证调用者披露仓库。 */
+    public synchronized int pipStatus(String authorization) {
+        if (pipDigest == null) return 404;
+        if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)
+                && MessageDigest.isEqual(pipDigest, digestCredential(authorization.substring(6)))) return 200;
+        return 401;
+    }
+
+    /** 仅向本次启用或重置的管理员返回新令牌，落盘内容不含明文。 */
+    public synchronized Map<String, Object> managePip(String action) throws IOException {
+        requireWritableState();
+        boolean disable = "disable".equals(action);
+        boolean rotate = "rotate".equals(action);
+        if (!disable && !rotate && !"enable".equals(action)) throw new IllegalArgumentException("安装源操作无效");
+        if (rotate && environmentDigest != null) throw new IllegalArgumentException("请在服务端更换环境变量令牌");
+        if ((pipDigest != null) != (disable || rotate)) throw new IllegalArgumentException("安装源状态已变化，请刷新");
+        if (!disable && !Files.isWritable(resources())) throw new IllegalArgumentException("请先配置可写的依赖仓库");
+        Map<String, Object> result = new LinkedHashMap<>();
+        byte[] next = disable ? null : environmentDigest;
+        String policy = disable ? "disabled" : "environment";
+        if (!disable && next == null) {
+            byte[] random = new byte[32];
+            new SecureRandom().nextBytes(random);
+            String token = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+            next = digestBasic(token);
+            policy = Base64.getEncoder().encodeToString(next);
+            result.put("token", token);
+        }
+        Path path = pipPolicy();
+        Files.createDirectories(path.getParent());
+        Path tmp = Files.createTempFile(path.getParent(), ".pip-", ".tmp");
+        try {
+            Files.write(tmp, policy.getBytes(StandardCharsets.US_ASCII));
+            replace(tmp, path);
+        } finally { Files.deleteIfExists(tmp); }
+        pipDigest = next;
+        result.put("pipEnabled", next != null);
+        result.put("pipExternalToken", environmentDigest != null);
+        return result;
+    }
     private Map<String, Object> relocation;
-    private static final List<String> STORAGE_FOLDERS = Arrays.asList("packages", "index", "cache");
+    private static final List<String> STORAGE_FOLDERS = Arrays.asList("packages", "index", "cache", "images", "install-cache", "maintenance");
     private final ReentrantLock wheelCollection = new ReentrantLock(true);
 
     /**
@@ -57,12 +145,14 @@ public class PythonDependencyRepository {
         out.put("directory", settings.getDirectory()); out.put("autoPull", settings.isAutoPull()); out.put("configured", configured());
         out.put("available", false); out.put("writable", false); out.put("packageCount", 0); out.put("packageBytes", 0L); out.put("cacheBytes", 0L); out.put("freeBytes", 0L);
         out.put("activeTasks", readers);
+        out.put("pipEnabled", pipDigest != null);
+        out.put("pipExternalToken", environmentDigest != null);
         if (configured()) {
             try {
                 Path root = validateDirectory(settings.getDirectory(), true); List<PackageInfo> packages = packages();
                 out.put("available", true); out.put("writable", Files.isWritable(root)); out.put("packageCount", packages.size());
                 out.put("packageBytes", packages.stream().mapToLong(PackageInfo::getSize).sum());
-                out.put("cacheBytes", directoryBytes(root.resolve("cache"))); out.put("freeBytes", Files.getFileStore(root).getUsableSpace());
+                out.put("cacheBytes", directoryBytes(root.resolve("install-cache"))); out.put("legacyCacheBytes", legacyUvBytes(root.resolve("cache"))); out.put("freeBytes", Files.getFileStore(root).getUsableSpace());
             } catch (IllegalArgumentException ex) { out.put("problem", ex.getMessage()); }
         }
         return out;
@@ -70,7 +160,7 @@ public class PythonDependencyRepository {
 
     /**
      * 保存后续依赖任务及 Python 发布使用的策略；切换目录不会移动或删除旧资源。
-     * @param input 已存在的服务器目录及自动拉取策略
+     * @param input 服务器绝对目录及自动拉取策略
      * @return 保存后的仓库状态
      * @throws IOException 目录或策略写入失败
      * @throws IllegalArgumentException 目录不安全、不可写或任务正在使用仓库
@@ -83,7 +173,16 @@ public class PythonDependencyRepository {
 
     private void saveSettings(Settings input) throws IOException {
         if (input == null) throw new IllegalArgumentException("请填写依赖仓库设置");
-        Path directory = validateDirectory(input.getDirectory(), true);
+        Path directory = validateDirectory(input.getDirectory(), false);
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.createDirectories(directory);
+            } catch (IOException ex) {
+                throw new IllegalArgumentException("无法创建依赖仓库目录，请检查上级路径和写入权限", ex);
+            }
+        }
+        noLinks(directory);
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("依赖仓库路径不是可访问的目录");
         if (!Files.isWritable(directory)) throw new IllegalArgumentException("依赖仓库目录不可写");
         for (String name : STORAGE_FOLDERS) { Path child = directory.resolve(name); noLinks(child); Files.createDirectories(child); }
         noLinks(settingsFile); Files.createDirectories(settingsFile.getParent()); noLinks(settingsFile.getParent());
@@ -99,10 +198,8 @@ public class PythonDependencyRepository {
      */
     public synchronized void ensureDefault() throws IOException {
         if (configured()) return;
-        Path directory = validateDirectory(settingsFile.resolveSibling("dependency-repository").toString(), false);
-        Files.createDirectories(directory);
         Settings initial = new Settings();
-        initial.setDirectory(directory.toString());
+        initial.setDirectory(settingsFile.resolveSibling("dependency-repository").toString());
         configure(initial);
     }
 
@@ -215,8 +312,12 @@ public class PythonDependencyRepository {
             for (String folder : STORAGE_FOLDERS) {
                 Path directory = source.resolve(folder);
                 noLinks(directory);
+                if (Arrays.asList("images", "cache", "install-cache", "maintenance").contains(folder) && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectory(stage.resolve(folder));
+                    continue;
+                }
                 if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new IOException("缺少仓库目录 " + folder);
-                copyStorageFolder(directory, source, stage, target, "cache".equals(folder));
+                copyStorageFolder(directory, source, stage, target, folder.endsWith("cache"));
             }
             Files.move(stage, target);
             synchronized (this) {
@@ -281,23 +382,34 @@ public class PythonDependencyRepository {
     public synchronized boolean configured() { return !settings.getDirectory().isEmpty(); }
 
     /**
-     * 为 Python 脚本设置资源路径、联网策略及旧安装路径使用的可选缓存。
+     * 为 Python 脚本设置资源路径、联网策略及独立的 uv 安装缓存。
      * @param env 项目进程环境，仅在已配置仓库时修改
      * @throws IllegalArgumentException 仓库目录不可用
      */
     public synchronized void applyEnvironment(Map<String, String> env) {
         requireWritableState();
         if (!configured()) return;
-        Path root = root();
-        Path packages = resources();
-        Path cache = root.resolve("cache");
-        if (Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS)) {
-            env.put("UV_CACHE_DIR", cache.toString());
-        } else {
-            env.remove("UV_CACHE_DIR");
-        }
-        env.put("SHIPYARD_DEPENDENCY_RESOURCES", packages.toString());
+        applyInstallCache(env);
+        env.put("SHIPYARD_DEPENDENCY_RESOURCES", resources().toString());
         env.put("PYTHON_ONLINE", Boolean.toString(settings.isAutoPull()));
+    }
+
+    public synchronized void applyInstallCache(Map<String, String> env) {
+        Path cache = root().resolve("install-cache");
+        noLinks(cache);
+        try { Files.createDirectories(cache); }
+        catch (IOException e) { throw new IllegalStateException("无法创建安装缓存", e); }
+        env.put("UV_CACHE_DIR", cache.toString());
+    }
+
+    private Path artifact(PackageInfo info) {
+        Path variant = resources().resolve(".variants").resolve(info.id).resolve(info.fileName);
+        noLinks(variant);
+        return info.variant ? variant : resources().resolve(info.fileName);
+    }
+
+    static boolean derived(PackageInfo info) {
+        return "CACHE_REBUILT".equals(info.origin) || "BUILT".equals(info.origin);
     }
 
     /**
@@ -306,18 +418,136 @@ public class PythonDependencyRepository {
      * @throws IOException 索引不可读
      */
     public synchronized List<PackageInfo> packages() throws IOException {
+        return packagesFor(null);
+    }
+
+    synchronized List<PackageInfo> packagesFor(String name) throws IOException {
         if (!configured()) return Collections.emptyList();
-        Path index = root().resolve("index"); noLinks(index);
-        if (!Files.isDirectory(index)) throw new IllegalArgumentException("仓库索引目录不可用，请重新保存设置");
-        List<Path> entries;
-        try (java.util.stream.Stream<Path> files = Files.list(index)) { entries = files.filter(p -> p.getFileName().toString().matches("[a-f0-9]{64}\\.json")).limit(5001).collect(Collectors.toList()); }
-        if (entries.size() > 5000) throw new IllegalArgumentException("仓库资源超过5000项，请清理后重试");
         List<PackageInfo> result = new ArrayList<>();
-        for (Path entry : entries) {
-            PackageInfo value = read(entry.getFileName().toString().substring(0, 64)); Path file = resources().resolve(value.getFileName()); noLinks(file);
-            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == value.getSize()) result.add(value);
+        for (PackageInfo info : catalog().query(null, name)) {
+            Path file = artifact(info);
+            noLinks(file);
+            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == info.size) result.add(info);
         }
-        result.sort(Comparator.comparing(PackageInfo::getName).thenComparing(PackageInfo::getVersion).thenComparing(PackageInfo::getFileName)); return result;
+        return result;
+    }
+
+    private WheelCatalog catalog() throws IOException {
+        WheelCatalog catalog = new WheelCatalog(root());
+        if (!catalog.ready()) {
+            List<String> issues = new ArrayList<>();
+            List<PackageInfo> legacy = indexedFiles(issues);
+            if (!issues.isEmpty()) org.slf4j.LoggerFactory.getLogger(getClass())
+                    .warn("依赖仓库跳过 {} 个无效索引，请在仓库设置中扫描文件查看详情", issues.size());
+            catalog.write(legacy, null);
+        }
+        return catalog;
+    }
+
+    private List<PackageInfo> indexedFiles(List<String> issues) throws IOException {
+        Path index = root().resolve("index");
+        noLinks(index);
+        List<PackageInfo> files = new ArrayList<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(index, "*.json")) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (!name.matches("[a-f0-9]{64}[.]json")) continue;
+                if (files.size() >= 5000) throw new IOException("仓库资源超过 5000 项");
+                try {
+                    PackageInfo item = readIndex(name.substring(0, 64));
+                    if (!Arrays.asList("WHEEL", "SDIST").contains(item.type)
+                            || (!derived(item) && !directOrigin(item.origin))
+                            || item.sourceHashes == null || item.sourceHashes.stream().anyMatch(h -> h == null || !h.matches("[a-f0-9]{64}")))
+                        throw new IOException("来源信息无效");
+                    files.add(item);
+                } catch (IOException | IllegalArgumentException error) {
+                    issues.add(name + " · 索引损坏或不可用");
+                }
+            }
+        }
+        return files;
+    }
+
+    /** 管理员主动校验历史索引与散放的标准包，未通过的文件保留原位。 */
+    public synchronized Map<String, Object> rebuildCatalog() throws IOException {
+        requireIdle();
+        List<String> issues = new ArrayList<>();
+        List<PackageInfo> indexed = indexedFiles(issues);
+        Map<String, PackageInfo> verified = new LinkedHashMap<>();
+        Set<Path> claimed = new HashSet<>();
+        WheelCatalog database = new WheelCatalog(root());
+        if (database.ready()) {
+            Set<String> ids = indexed.stream().map(PackageInfo::getId).collect(Collectors.toSet());
+            for (PackageInfo item : database.query(null)) if (ids.add(item.id)) indexed.add(item);
+        }
+        Path packages = resources();
+        for (PackageInfo info : indexed) {
+            try {
+                Path path = artifact(info);
+                claimed.add(path);
+                noLinks(path);
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) != info.size
+                        || !info.id.equals(ProjectResourceStorage.hash(path)))
+                    throw new IOException("文件缺失或摘要不符");
+                Map<String, String> metadata = PythonPackageArchive.inspect(path, info.fileName);
+                info.setName(metadata.get("name"));
+                info.setVersion(metadata.get("version"));
+                info.setTags(metadata.get("tags"));
+                info.setType(metadata.get("type"));
+                info.setRequiresPython(metadata.get("requiresPython"));
+                verified.put(info.id, info);
+            } catch (IOException | IllegalArgumentException error) {
+                issues.add(info.fileName + " · " + error.getMessage());
+            }
+        }
+        Path variants = packages.resolve(".variants");
+        noLinks(variants);
+        if (Files.isDirectory(variants)) {
+            try (DirectoryStream<Path> folders = Files.newDirectoryStream(variants)) {
+                for (Path folder : folders) {
+                    if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue;
+                    try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, "*.whl")) {
+                        for (Path file : files) if (!claimed.contains(file))
+                            issues.add(packages.relativize(file) + " · 缺少来源索引，请从正式环境重新导入");
+                    }
+                }
+            }
+        }
+        int added = 0;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(packages)) {
+            for (Path file : entries) {
+                String name = file.getFileName().toString();
+                if (claimed.contains(file) || !(name.endsWith(".whl") || name.endsWith(".tar.gz") || name.endsWith(".zip"))) continue;
+                try {
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_PACKAGE)
+                        throw new IOException("非普通文件或文件过大");
+                    String id = ProjectResourceStorage.hash(file);
+                    Path mapping = packages.resolve(".shipyard-cache").resolve(id + ".json");
+                    noLinks(mapping);
+                    if (Files.exists(mapping) || Files.exists(root().resolve("index").resolve(id + ".json")))
+                        throw new IOException("存在来源映射或重复索引，请核对原始制品");
+                    if (indexed.size() + added >= 5000) throw new IOException("超过仓库数量限制");
+                    Map<String, String> meta = PythonPackageArchive.inspect(file, name);
+                    PackageInfo item = new PackageInfo();
+                    item.setFileName(name); item.setId(id); item.setSha256(id); item.setSize(Files.size(file));
+                    item.setName(meta.get("name")); item.setVersion(meta.get("version")); item.setType(meta.get("type"));
+                    item.setTags(meta.get("tags")); item.setRequiresPython(meta.get("requiresPython"));
+                    item.setOrigin("SCAN"); item.setUploadedAt(Instant.now().toString());
+                    Path index = root().resolve("index").resolve(id + ".json");
+                    Path tmp = Files.createTempFile(index.getParent(), ".catalog-", ".tmp");
+                    try { mapper.writeValue(tmp.toFile(), item); Files.move(tmp, index); }
+                    finally { Files.deleteIfExists(tmp); }
+                    verified.put(id, item);
+                    added++;
+                } catch (IOException | IllegalArgumentException error) { issues.add(name + " · " + error.getMessage()); }
+            }
+        }
+        database.write(verified.values(), null);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("files", verified.size());
+        result.put("added", added);
+        result.put("issues", issues);
+        return result;
     }
 
     /**
@@ -394,9 +624,13 @@ public class PythonDependencyRepository {
             throw new IllegalArgumentException("缓存来源摘要无效");
         Path provenance = resources().resolve(".shipyard-cache"); noLinks(provenance); Files.createDirectories(provenance);
         PackageInfo info = store(source, source.getFileName().toString(), origin);
+        if (!derived(info)) return info;
         Set<String> hashes = new TreeSet<>(sourceHashes);
         if (info.getSourceHashes() != null) hashes.addAll(info.getSourceHashes());
+        if (hashes.size() > 100) throw new IllegalArgumentException("来源摘要过多");
         info.setSourceHashes(new ArrayList<>(hashes)); info.setOrigin(origin);
+        WheelCatalog catalog = catalog();
+        catalog.markPending();
         Path mapping = provenance.resolve(info.getId() + ".json"); noLinks(mapping);
         Path temporary = Files.createTempFile(provenance, ".migration-", ".tmp");
         try { mapper.writeValue(temporary.toFile(), info); replace(temporary, mapping); }
@@ -405,6 +639,7 @@ public class PythonDependencyRepository {
         temporary = Files.createTempFile(index.getParent(), ".migration-", ".tmp");
         try { mapper.writeValue(temporary.toFile(), info); replace(temporary, index); }
         finally { Files.deleteIfExists(temporary); }
+        catalog.write(Collections.singletonList(info), info.id);
         return info;
     }
 
@@ -416,7 +651,7 @@ public class PythonDependencyRepository {
      * @throws IllegalArgumentException 资源不存在或摘要不符
      */
     public synchronized Path download(String id) throws IOException {
-        PackageInfo info = read(id); Path file = resources().resolve(info.getFileName()); noLinks(file);
+        PackageInfo info = read(id); Path file = artifact(info); noLinks(file);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !id.equals(ProjectResourceStorage.hash(file))) throw new IllegalArgumentException("依赖资源缺失或摘要已改变，请重新上传"); return file;
     }
 
@@ -427,9 +662,12 @@ public class PythonDependencyRepository {
      * @throws IllegalArgumentException 存在仓库任务或资源不存在
      */
     public synchronized void delete(String id) throws IOException {
-        requireIdle(); PackageInfo info = read(id); Path file = resources().resolve(info.getFileName()); noLinks(file);
+        requireIdle(); PackageInfo info = read(id); Path file = artifact(info); noLinks(file);
         Path mapping = resources().resolve(".shipyard-cache").resolve(id + ".json"); noLinks(mapping);
+        WheelCatalog catalog = catalog();
+        catalog.markPending();
         Files.deleteIfExists(mapping); Files.deleteIfExists(file); Files.deleteIfExists(root().resolve("index").resolve(id + ".json"));
+        catalog.write(Collections.emptyList(), id);
     }
 
     /** 持有任务期间的目录和策略快照，阻止删除资源或切换目录。 @return 可释放的租约，未配置时为空 */
@@ -467,30 +705,120 @@ public class PythonDependencyRepository {
         return new Lease(resources, resources.getParent().resolve("cache"), settings.isAutoPull(), exclusive);
     }
 
+    static boolean directOrigin(String origin) {
+        return Arrays.asList("UPLOAD", "COLLECTED", "SCAN", "ZIP").contains(origin)
+                || (origin != null && origin.matches("UPSTREAM(?:@[a-zA-Z0-9.\\[\\]:_-]{1,265}){1,2}"));
+    }
+
+    synchronized void ingestUpstream(Path source, String filename, String sha, String host, String downloadHost) throws IOException {
+        noLinks(source);
+        String origin = "UPSTREAM@" + host + (host.equals(downloadHost) ? "" : "@" + downloadHost);
+        ProjectResourceStorage.validateName(filename);
+        if (!directOrigin(origin) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(source) > MAX_PACKAGE || !ProjectResourceStorage.hash(source).equals(sha))
+            throw new IOException("上游文件校验失败：" + filename);
+        store(source, filename, origin);
+    }
+
+    /** 仅收录已经按锁文件校验并签出完成记录的单个 Wheel。 */
+    synchronized void ingestCompletedWheel(Path wheel, String sha, List<String> sourceHashes) throws IOException {
+        ingestCompletedWheel(wheel, sha, sourceHashes, false);
+    }
+
+    synchronized void ingestCompletedWheel(Path wheel, String sha, List<String> sourceHashes, boolean imported) throws IOException {
+        noLinks(wheel);
+        String name = wheel.getFileName().toString();
+        ProjectResourceStorage.validateName(name);
+        if (!name.endsWith(".whl") || !Files.isRegularFile(wheel, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(wheel) > MAX_PACKAGE || !ProjectResourceStorage.hash(wheel).equals(sha)) {
+            throw new IOException("已收集 Wheel 校验失败：" + name);
+        }
+        if (sourceHashes.isEmpty()) store(wheel, name, imported ? "ZIP" : "COLLECTED");
+        else ingestBuiltWheel(wheel, sourceHashes);
+    }
+
+    /** 仅允许通过文件名和内容摘要双重匹配的 Wheel 作为 pip 下载响应。 */
+    synchronized Path findWheel(String sha, String filename) throws IOException {
+        if (!sha.matches("[a-f0-9]{64}")) return null;
+        List<PackageInfo> rows = catalog().query(sha);
+        if (rows.isEmpty()) return null;
+        PackageInfo item = rows.get(0);
+        if (derived(item) || !"WHEEL".equals(item.type) || !filename.equals(item.fileName)) return null;
+        return download(sha);
+    }
+
     private PackageInfo store(Path source, String name, String origin) throws IOException {
         requireWritableState();
         Map<String, String> metadata;
         try { metadata = PythonPackageArchive.inspect(source, name); }
         catch (IOException ex) { throw new IllegalArgumentException("依赖归档格式损坏或无法读取，请检查文件内容", ex); }
         String sha = ProjectResourceStorage.hash(source); Path index = root().resolve("index").resolve(sha + ".json"); noLinks(index);
-        if (Files.exists(index)) { PackageInfo previous = read(sha); download(sha); return previous; }
-        if (packages().size() >= 5000) throw new IllegalArgumentException("仓库最多保存5000个资源");
+        boolean derived = "CACHE_REBUILT".equals(origin) || "BUILT".equals(origin);
+        WheelCatalog catalog = catalog();
+        List<PackageInfo> known = catalog.query(sha);
+        if (!known.isEmpty() || Files.exists(index)) {
+            PackageInfo previous = known.isEmpty() ? readIndex(sha) : known.get(0);
+            if (!name.equals(previous.fileName)) throw new IllegalArgumentException("相同摘要的依赖文件名不一致");
+            Path existing = artifact(previous);
+            noLinks(existing);
+            if (!Files.isRegularFile(existing) || !sha.equals(ProjectResourceStorage.hash(existing))) {
+                Files.createDirectories(existing.getParent());
+                copyVerified(source, existing, sha);
+            }
+            if (!derived && derived(previous)) {
+                catalog.markPending();
+                previous.origin = origin;
+                previous.sourceHashes = new ArrayList<>();
+                Path mapping = resources().resolve(".shipyard-cache").resolve(sha + ".json");
+                noLinks(mapping);
+                Files.deleteIfExists(mapping);
+                Path tmp = Files.createTempFile(index.getParent(), ".index-", ".tmp");
+                try { mapper.writeValue(tmp.toFile(), previous); replace(tmp, index); }
+                finally { Files.deleteIfExists(tmp); }
+            }
+            if (known.isEmpty() || !catalog.ready()) catalog.write(Collections.singletonList(previous), sha);
+            return previous;
+        }
+        try (java.util.stream.Stream<Path> files = Files.list(index.getParent())) {
+            if (files.filter(file -> file.getFileName().toString().endsWith(".json")).limit(5000).count() >= 5000)
+                throw new IllegalArgumentException("仓库最多保存5000个资源");
+        }
         Path target = resources().resolve(name); noLinks(target);
-        if (Files.exists(target) && !sha.equals(ProjectResourceStorage.hash(target))) throw new PackageNameConflictException(name);
+        if (derived || (Files.exists(target) && !sha.equals(ProjectResourceStorage.hash(target)))) {
+            if (!name.endsWith(".whl")) throw new PackageNameConflictException(name);
+            if ("UPLOAD".equals(origin)) {
+                // Legacy rebuilt wheels may still occupy the flat path after an upgrade.
+                String occupied = ProjectResourceStorage.hash(target);
+                if (!Files.isRegularFile(root().resolve("index").resolve(occupied + ".json"), LinkOption.NOFOLLOW_LINKS)
+                        || !derived(read(occupied))) throw new PackageNameConflictException(name);
+            }
+            target = resources().resolve(".variants").resolve(sha).resolve(name);
+            noLinks(target);
+            Files.createDirectories(target.getParent());
+        }
         PackageInfo info = new PackageInfo(); info.setId(sha); info.setSha256(sha); info.setFileName(name); info.setSize(Files.size(source));
+        info.setVariant(!target.getParent().equals(resources()));
+        info.setRequiresPython(metadata.get("requiresPython"));
         info.setName(metadata.get("name")); info.setVersion(metadata.get("version")); info.setType(metadata.get("type")); info.setTags(metadata.get("tags")); info.setOrigin(origin); info.setUploadedAt(Instant.now().toString());
         boolean created = !Files.exists(target);
-        if (created) {
-            Path staged = Files.createTempFile(target.getParent(), ".incoming-", ".tmp");
-            try { Files.copy(source, staged, StandardCopyOption.REPLACE_EXISTING); Files.move(staged, target); }
-            finally { Files.deleteIfExists(staged); }
-        }
+        if (created || !sha.equals(ProjectResourceStorage.hash(target))) copyVerified(source, target, sha);
+        catalog.markPending();
         Path temporary = Files.createTempFile(index.getParent(), "index-", ".tmp");
         try { mapper.writeValue(temporary.toFile(), info); replace(temporary, index); }
         catch (IOException | RuntimeException ex) { if (created) Files.deleteIfExists(target); throw ex; }
         finally { Files.deleteIfExists(temporary); }
+        catalog.write(Collections.singletonList(info), sha);
         return info;
     }
+    private static void copyVerified(Path source, Path target, String sha) throws IOException {
+        Path staged = Files.createTempFile(target.getParent(), ".incoming-", ".tmp");
+        try {
+            Files.copy(source, staged, StandardCopyOption.REPLACE_EXISTING);
+            if (!sha.equals(ProjectResourceStorage.hash(staged))) throw new IOException("入库期间依赖内容已变化");
+            replace(staged, target);
+        } finally { Files.deleteIfExists(staged); }
+    }
+
     static final class PackageNameConflictException extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
 
@@ -501,21 +829,42 @@ public class PythonDependencyRepository {
 
     private PackageInfo read(String id) throws IOException {
         if (id == null || !id.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("依赖资源标识无效");
+        List<PackageInfo> rows = catalog().query(id);
+        if (rows.isEmpty()) throw new IllegalArgumentException("依赖资源不存在");
+        return rows.get(0);
+    }
+
+    private PackageInfo readIndex(String id) throws IOException {
+        if (id == null || !id.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("依赖资源标识无效");
         Path index = root().resolve("index").resolve(id + ".json"); noLinks(index);
         if (!Files.isRegularFile(index) || Files.size(index) > 65536) throw new IllegalArgumentException("依赖资源不存在");
-        PackageInfo info = mapper.readValue(index.toFile(), PackageInfo.class); ProjectResourceStorage.validateName(info.getFileName());
+        PackageInfo info = mapper.readValue(index.toFile(), PackageInfo.class);
+        if (info == null) throw new IOException("空依赖索引");
+        ProjectResourceStorage.validateName(info.getFileName());
         if (!id.equals(info.getId()) || !id.equals(info.getSha256()) || info.getName() == null || info.getVersion() == null || info.getSize() <= 0) throw new IOException("依赖仓库索引损坏"); return info;
     }
     private Path root() { if (!configured()) throw new IllegalArgumentException("请先配置依赖仓库存储目录"); return validateDirectory(settings.getDirectory(), true); }
     private Path resources() { Path dir = root().resolve("packages"); noLinks(dir); if (!Files.isDirectory(dir)) throw new IllegalArgumentException("依赖资源目录不可用，请重新保存设置"); return dir; }
     private void requireIdle() { requireWritableState(); if (readers > 0) throw new IllegalArgumentException("仓库正在被依赖任务使用，请任务结束后再修改设置或删除资源"); }
     private static Path validateDirectory(String value, boolean exists) {
-        if (value == null || value.trim().isEmpty() || value.contains(",") || value.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("请选择已有的服务器绝对目录，路径不能包含逗号或控制字符");
+        if (value == null || value.trim().isEmpty() || value.contains(",") || value.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("请选择服务器绝对目录，路径不能包含逗号或控制字符");
         Path dir = Paths.get(value).normalize();
         if (!dir.isAbsolute() || dir.getParent() == null) throw new IllegalArgumentException("依赖仓库必须是非根目录的绝对路径"); noLinks(dir);
         if (exists && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new IllegalArgumentException("依赖仓库目录不存在或不可访问"); return dir;
     }
-    private static void noLinks(Path path) { for (Path p = path; p != null; p = p.getParent()) if (Files.isSymbolicLink(p)) throw new IllegalArgumentException("依赖仓库路径不得包含符号链接"); }
+    static void noLinks(Path path) { for (Path p = path; p != null; p = p.getParent()) if (Files.isSymbolicLink(p)) throw new IllegalArgumentException("依赖仓库路径不得包含符号链接"); }
+    private static long legacyUvBytes(Path cache) throws IOException {
+        noLinks(cache);
+        if (!Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS)) return 0;
+        long total = 0;
+        try (DirectoryStream<Path> children = Files.newDirectoryStream(cache)) {
+            for (Path child : children) {
+                if (LegacyUvCache.isBucket(child)) total += directoryBytes(child);
+            }
+        }
+        return total;
+    }
+
     private static long directoryBytes(Path path) throws IOException {
         noLinks(path); if (!Files.isDirectory(path)) return 0;
         try (java.util.stream.Stream<Path> files = Files.walk(path)) { return files.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).mapToLong(p -> { try { return Files.size(p); } catch (IOException e) { return 0; } }).sum(); }
@@ -527,7 +876,7 @@ public class PythonDependencyRepository {
     public static class Settings { private String directory = ""; private boolean autoPull; }
     /** @author xiesong @date 2026-11-19 @description 不含执行代码的依赖包索引 */
     @Data
-    public static class PackageInfo { private String id, sha256, fileName, name, version, type, tags, origin, uploadedAt; private long size; private List<String> sourceHashes = new ArrayList<>(); }
+    public static class PackageInfo { private String id, sha256, fileName, name, version, type, tags, origin, uploadedAt, requiresPython; private long size; private boolean variant; private List<String> sourceHashes = new ArrayList<>(); }
     /** @author xiesong @date 2026-11-19 @description 仓库任务持有的不可变路径和联网策略 */
     public final class Lease implements AutoCloseable {
         public final Path resources, cache;

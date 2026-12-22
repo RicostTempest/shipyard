@@ -133,8 +133,8 @@ done
 (( verify + restart == 1 )) || die 'Choose exactly one of --verify-only / --restart'
 (( sync == 1 )) || die '--sync is required for a new per-release virtualenv'
 case "$dependency_mode" in
-    FULL|DELTA) cache=''; offline=1 ;;
-    '') if [[ -z "$cache" && -d /opt/uv/cache ]]; then cache=/opt/uv/cache; fi ;;
+    FULL|DELTA) offline=1 ;;
+    '') ;;
     *) die 'Invalid artifact dependency mode' ;;
 esac
 [[ "$root" == /* && ( -z "$cache" || "$cache" == /* ) && "$tools" == /* ]] || die 'PYWORK / UV_CACHE_DIR / PYWORK_CONTAINER_TOOLS must be absolute'
@@ -211,7 +211,7 @@ if [[ -n "$wheel_stage" ]]; then
             --workdir /work --entrypoint /usr/local/bin/python)
         status=0
         "${collector[@]}" --network none "$runtime_image_id" /work/dependency-bundle.py --mode MANAGED --image-id "$runtime_image_id" --offline || status=$?
-        if (( status == 3 )) && { (( offline == 0 )) || [[ "$online_policy" == true ]]; }; then
+        if (( status == 3 )) && [[ "$online_policy" == true || ( -z "${PYTHON_ONLINE+x}" && "$offline" == 0 ) ]]; then
             printf 'WHEEL_COLLECTION: resolving missing packages online\n'
             "${collector[@]}" "$runtime_image_id" /work/dependency-bundle.py --mode MANAGED --image-id "$runtime_image_id"
         elif (( status != 0 )); then
@@ -225,15 +225,11 @@ if [[ -n "$wheel_stage" ]]; then
         elif [[ -f "$wheel_stage/legacy-resolver" ]]; then
             policy=(--network none)
             resolver=(--offline)
-            if (( offline == 0 )) || [[ "$online_policy" == true ]]; then
+            if [[ "$online_policy" == true || ( -z "${PYTHON_ONLINE+x}" && "$offline" == 0 ) ]]; then
                 policy=()
                 resolver=()
             fi
-            legacy_cache=()
-            if [[ -n "$cache" && -d "$cache" && ! -L "$cache" ]]; then
-                legacy_cache=(--mount "type=bind,src=$cache,dst=/opt/uv/cache" --env UV_CACHE_DIR=/opt/uv/cache)
-            fi
-            "${collector[@]}" ${policy[@]+"${policy[@]}"} ${legacy_cache[@]+"${legacy_cache[@]}"} \
+            "${collector[@]}" ${policy[@]+"${policy[@]}"} \
                 "$runtime_image_id" /work/dependency-bundle.py --mode LEGACY --image-id "$runtime_image_id" \
                 ${resolver[@]+"${resolver[@]}"}
         fi
@@ -241,11 +237,11 @@ if [[ -n "$wheel_stage" ]]; then
     fi
     [[ -d "$wheel_stage/install" && ! -L "$wheel_stage/install" ]] || die 'Managed install set is missing'
     wheel_stage="$wheel_stage/install"
-    cache=''
     offline=1
 fi
 [[ -d "$root" && ! -L "$root" && "$root" != / ]] || die "Invalid work root"
 root="$(cd -- "$root" && pwd -P)"
+if [[ -n "$dependency_mode" && ! -d "$cache" ]]; then cache=''; fi
 if [[ -n "$cache" ]]; then
     [[ -d "$cache" ]] || die "Configured UV cache is missing: $cache"
     cache="$(cd -- "$cache" && pwd -P)"
@@ -393,16 +389,20 @@ mkdir -p -- "$workspace/config" "$workspace/.runtime"
 shared=(--mount "type=bind,src=$dependency_helper,dst=/opt/pywork/dependency-bundle.py,readonly"
     --mount "type=bind,src=$tools,dst=/opt/pywork/runtime-tools.py,readonly"
     -e UV_LINK_MODE=copy -e UV_PYTHON_DOWNLOADS=never -e "SHIPYARD_DEPENDENCY_MODE=$dependency_mode")
-if [[ -n "$cache" ]]; then
-    shared+=(--mount "type=bind,src=$cache,dst=/opt/uv/cache" -e UV_CACHE_DIR=/opt/uv/cache)
-else
-    # UV initializes this cache on the container's writable filesystem when needed.
-    shared+=(-e UV_CACHE_DIR=/tmp/shipyard-uv-cache)
+install_mounts=(-e UV_CACHE_DIR=/tmp/shipyard-uv-cache)
+if [[ -n "$cache" && ( -n "$wheel_stage" || -n "$dependency_mode" ) ]]; then
+    # Each immutable image pins Python ABI, libc and uv. Only offline preparation can write.
+    for part in "${runtime_platform//\//-}" "${runtime_image_id#sha256:}"; do
+        cache="$cache/$part"
+        [[ ! -L "$cache" ]] || die 'Unexpected link in installation cache'
+        mkdir -p -- "$cache"
+    done
+    install_mounts=(--mount "type=bind,src=$cache,dst=/opt/uv/cache" -e UV_CACHE_DIR=/opt/uv/cache -e UV_NO_CONFIG=true)
 fi
 if [[ -z "$dependency_mode" && -z "$wheel_stage" && -n "${SHIPYARD_DEPENDENCY_RESOURCES:-}" ]]; then
     dependency_resources="$SHIPYARD_DEPENDENCY_RESOURCES"
     [[ "$dependency_resources" == /* && -d "$dependency_resources" && ! -L "$dependency_resources" && "$dependency_resources" != *,* ]] || die 'Invalid dependency repository directory'
-    shared+=(--mount "type=bind,src=$dependency_resources,dst=/opt/pywork/dependency-resources,readonly" -e SHIPYARD_DEPENDENCY_RESOURCES=/opt/pywork/dependency-resources)
+    install_mounts+=(--mount "type=bind,src=$dependency_resources,dst=/opt/pywork/dependency-resources,readonly" -e SHIPYARD_DEPENDENCY_RESOURCES=/opt/pywork/dependency-resources)
 fi
 # The panel only exports validated environment names; do not log secret values.
 parameter_env="$output/parameters.env"
@@ -579,7 +579,10 @@ job() {
         application_mounts+=(--mount "type=bind,src=$wheel_stage,dst=/opt/pywork/wheel-stage,readonly"
             -e SHIPYARD_DEPENDENCY_WHEEL_STAGE=/opt/pywork/wheel-stage -e "SHIPYARD_DEPENDENCY_IMAGE_ID=$runtime_image_id")
     fi
-    if [[ "$step" == prepare ]]; then
+    if [[ "$step" != prepare ]]; then
+        application_mounts+=(-e UV_CACHE_DIR=/tmp/shipyard-uv-cache)
+    else
+        application_mounts+=("${install_mounts[@]}")
         application_mounts+=(${delta_mount[@]+"${delta_mount[@]}"})
     fi
     printf 'STEP=%s (with project mounts and environment)\n' "$step"

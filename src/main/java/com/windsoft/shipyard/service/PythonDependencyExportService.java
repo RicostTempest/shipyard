@@ -19,6 +19,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class PythonDependencyExportService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ImageArtifactStore artifacts;
     private final ProjectReleaseService releases;
     private final ProjectConsoleService console;
     private final ProjectResourceStorage storage;
@@ -136,6 +138,7 @@ public class PythonDependencyExportService {
             update(job, "RUNNING", "正在确认运行镜像与依赖来源");
         }
         String container="shipyard-dependencies-"+job.id;
+        String failure = null;
         boolean containerAttempted=false;
         PythonDependencyRepository.Lease lease=null;
         try {
@@ -158,7 +161,9 @@ public class PythonDependencyExportService {
                         update(job,"SUCCESS","不携带依赖的版本包已准备完成");return;
                 }
             }
-            DockerRuntimePlatform.NativeImage runtime = DockerRuntimePlatform.requireBuildImage(runner, image, job.targetPlatform);
+            DockerRuntimePlatform.NativeImage runtime = artifacts == null
+                    ? DockerRuntimePlatform.requireBuildImage(runner, image, job.targetPlatform)
+                    : artifacts.resolvePython(image, job.targetPlatform);
             List<String> command=new ArrayList<>(Arrays.asList("docker","run","--rm","--pull","never","--platform",runtime.platform,"--name",container,"--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","2g","--cpus","2","--env","UV_PYTHON_DOWNLOADS=never","--mount",mount(job.directory,"/work",false),"--workdir","/work"));
             if (!online) command.addAll(Arrays.asList("--network","none"));
             if (lease!=null) {
@@ -197,7 +202,7 @@ public class PythonDependencyExportService {
                         + examples + (conflicts.size() > 3 ? " 等" : "") + "），已保留原仓库文件。";
             }
             update(job, "SUCCESS", message);
-        } catch(Exception ex) { update(job,"FAILED",safeError(ex.getMessage())); }
+        } catch(Exception ex) { failure = safeError(ex.getMessage()); }
         finally {
             if (containerAttempted) {
                 boolean interrupted = Thread.interrupted();
@@ -209,6 +214,17 @@ public class PythonDependencyExportService {
                     if (interrupted) Thread.currentThread().interrupt();
                 }
             }
+            if (failure != null) {
+                if (containerAttempted && lease != null && lease.autoPull) {
+                    try {
+                        int count = recoverCompleted(job.directory);
+                        if (count > 0) failure += "\n已保留 " + count + " 个通过校验的 Wheel，可在重试时复用。";
+                    } catch (IOException | RuntimeException error) {
+                        failure += "\n部分依赖未入库：" + safeError(error.getMessage());
+                    }
+                }
+                update(job, "FAILED", failure);
+            }
             if (lease != null) lease.close();
             synchronized (this) {
                 if ("FAILED".equals(job.state) || executor.isShutdown()) removeDirectory(job.directory);
@@ -216,6 +232,34 @@ public class PythonDependencyExportService {
             }
         }
     }
+    private int recoverCompleted(Path work) throws IOException {
+        Path receipts = work.resolve("downloaded-receipts");
+        if (!Files.isDirectory(receipts, LinkOption.NOFOLLOW_LINKS)) return 0;
+        PythonDependencyRepository.noLinks(receipts);
+        int count = 0;
+        try (java.nio.file.DirectoryStream<Path> files = Files.newDirectoryStream(receipts, "*.json")) {
+            for (Path file : files) {
+                if (count >= 5000 || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 16384) continue;
+                com.fasterxml.jackson.databind.JsonNode entry = jsonMapper.readTree(file.toFile());
+                String sha = entry.path("sha256").asText();
+                String name = entry.path("fileName").asText();
+                if (!sha.matches("[a-f0-9]{64}") || !(sha + ".json").equals(file.getFileName().toString())
+                        || !entry.path("sourceHashes").isArray()) continue;
+                ProjectResourceStorage.validateName(name);
+                List<String> hashes = jsonMapper.convertValue(entry.path("sourceHashes"),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<String>>() { });
+                if (!(hashes.isEmpty() ? "COLLECTED" : "BUILT").equals(entry.path("origin").asText())) continue;
+                try {
+                    repository.ingestCompletedWheel(work.resolve("downloaded").resolve(name), sha, hashes);
+                    count++;
+                } catch (PythonDependencyRepository.PackageNameConflictException conflict) {
+                    // Preserve the original package, as on a successful export.
+                }
+            }
+        }
+        return count;
+    }
+
     private static void copyHelper(Path work, String name) throws IOException {
         try (InputStream input = new ClassPathResource("runtime/" + name).getInputStream()) {
             Files.copy(input, work.resolve(name));

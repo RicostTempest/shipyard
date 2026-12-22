@@ -4,6 +4,9 @@ import com.windsoft.base.core.response.JsonResult;
 import com.windsoft.shipyard.dto.ConsoleSession;
 import com.windsoft.shipyard.service.ConsoleAuthService;
 import com.windsoft.shipyard.service.DbxLifecycleService;
+import com.windsoft.shipyard.service.PythonBaseImageService;
+import java.util.Map;
+import org.springframework.web.bind.annotation.RequestParam;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +31,16 @@ import java.io.IOException;
 public class DbxLifecycleController {
     private final ConsoleAuthService auth;
     private final DbxLifecycleService lifecycle;
+    private final PythonBaseImageService transfers;
+
+    /** 仅导入 DBX 镜像，保留工作台的账号权限校验。 */
+    @PostMapping(value = "/image-imports", consumes = "application/octet-stream")
+    public JsonResult<Map<String, Object>> importImage(@RequestParam String filename, HttpServletRequest request) throws IOException {
+        if (!"admin".equals(requireSession(request).getUsername())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅 admin 可导入 DBX 镜像");
+        }
+        return JsonResult.ok(transfers.startDbxImport(filename, request.getContentLengthLong(), request.getInputStream()));
+    }
 
     /**
      * 查询当前主机上的 DBX 服务状态和首次安装默认值。

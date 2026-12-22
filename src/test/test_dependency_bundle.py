@@ -34,6 +34,59 @@ class DependencyBundleTest(unittest.TestCase):
             archive.writestr(f'{name}-{version}.dist-info/METADATA', f'Name: {name}\nVersion: {version}\n')
         return wheel
 
+    def test_legacy_pins_select_compatible_wheels_without_relaxing_lock_policy(self):
+        req = self.root / 'requirements.txt'
+        req.write_text('source-package==0.3.6\n')
+        repo, stage = self.root / 'repo', self.root / 'stage'
+        stage.mkdir()
+        wheel = self.wheel(repo)
+        pins = list(bundle.active_pins(bundle.legacy_registry_pins(req)))
+        self.assertTrue(bundle.select_repository_wheels(pins, repo, stage)[1])
+        selected, missing = bundle.select_repository_wheels(pins, repo, stage, legacy=True)
+        self.assertFalse(missing)
+        self.assertEqual(bundle.digest(wheel), selected[0]['sha256'])
+        req.write_text('-r extra.txt\n')
+        self.assertIsNone(bundle.legacy_registry_pins(req))
+
+    def test_offline_source_build_is_locked_and_recorded_before_export(self):
+        repo = self.root / 'repo'
+        repo.mkdir()
+        source = repo / 'source_package-0.3.6.tar.gz'
+        source.write_bytes(b'local source')
+        sha = bundle.digest(source)
+        pin = self.root / 'requirements.txt'
+        pin.write_text('source-package==0.3.6 --hash=sha256:' + sha)
+        def collect(pinned, wheels, **kwargs):
+            self.assertTrue(kwargs['offline'])
+            self.assertIn(source.as_uri(), pinned.read_text())
+            wheel = self.wheel(wheels)
+            kwargs['built_sources'][wheel.name] = [sha]
+        with patch.object(bundle, 'collect_wheels', side_effect=collect):
+            bundle.export_repository_wheels(pin, self.root / 'downloaded', True, repo)
+        provenance = json.loads((self.root / 'downloaded-wheel-provenance.json').read_text())
+        self.assertEqual([sha], provenance[0]['sourceHashes'])
+        source.write_bytes(b'changed')
+        with self.assertRaises(bundle.LockedWheelMissing):
+            bundle.export_repository_wheels(pin, self.root / 'other', True, repo)
+
+    def test_locked_wheel_receipt_survives_next_download_failure(self):
+        from pip._vendor.packaging.requirements import Requirement
+        source = self.wheel(self.root / 'source')
+        sha = bundle.digest(source)
+        target = self.root / 'downloaded'
+        target.mkdir()
+        def collect(pin, wheels, **kwargs):
+            if 'missing' in pin.read_text():
+                raise bundle.subprocess.CalledProcessError(1, 'pip')
+            wheels.mkdir()
+            shutil.copyfile(source, wheels / source.name)
+        pins = [(name, Requirement(name), {sha}) for name in ('source-package==0.3.6', 'missing==1')]
+        with patch.object(bundle, 'collect_wheels', side_effect=collect), self.assertRaises(bundle.LockedWheelMissing):
+            bundle.download_missing_wheels(pins, [], self.root, target, write_receipts=True)
+        receipt = self.root / 'downloaded-receipts' / (sha + '.json')
+        self.assertEqual(json.loads(receipt.read_text()), {
+            'fileName': source.name, 'sha256': sha, 'origin': 'COLLECTED', 'sourceHashes': []})
+
     def test_adds_built_hash_only_to_matching_pin_and_retains_markers(self):
         wheels = self.root / 'wheels'
         wheel = self.wheel(wheels)

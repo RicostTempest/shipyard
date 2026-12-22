@@ -96,22 +96,27 @@ final class PythonPackageArchive {
     private static Map<String, String> metadata(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ProjectResourceStorage.copy(in, out, MAX_METADATA);
-        String name = null, version = null;
+        String name = null, version = null, requiresPython = null;
         for (String line : new String(out.toByteArray(), StandardCharsets.UTF_8).split("\\r?\\n")) {
             if (line.isEmpty()) break;
             if (line.startsWith("Name: ")) name = line.substring(6).trim();
             if (line.startsWith("Version: ")) version = line.substring(9).trim();
+            if (line.startsWith("Requires-Python: ")) requiresPython = line.substring(17).trim();
         }
         if (name == null || !name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,150}") || version == null
                 || !version.matches("[A-Za-z0-9][A-Za-z0-9.!+_-]{0,100}")) throw invalid();
-        Map<String, String> result = new LinkedHashMap<>(); result.put("name", name); result.put("version", version); return result;
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("name", name);
+        result.put("version", version);
+        if (requiresPython != null && requiresPython.length() <= 1024) result.put("requiresPython", requiresPython);
+        return result;
     }
 
     private static void safeEntry(String name) {
         if (name.isEmpty() || name.startsWith("/") || name.contains("\\") || name.contains(":")
                 || Arrays.asList(name.split("/")).contains("..") || name.chars().anyMatch(Character::isISOControl)) throw invalid();
     }
-    private static String normalize(String value) { return value.toLowerCase(Locale.ROOT).replaceAll("[-_.]+", "-"); }
+    static String normalize(String value) { return value.toLowerCase(Locale.ROOT).replaceAll("[-_.]+", "-"); }
     private static String text(byte[] data, int start, int length) { int end = start; while (end < start + length && data[end] != 0) end++; return new String(data, start, end - start, StandardCharsets.UTF_8); }
     private static long octal(byte[] data, int start, int length) { String value = text(data, start, length).trim(); if (!value.matches("[0-7]+")) throw invalid(); try { return Long.parseLong(value, 8); } catch (NumberFormatException e) { throw invalid(); } }
     private static boolean readBlock(InputStream in, byte[] bytes) throws IOException { int first = in.read(); if (first < 0) return false; bytes[0] = (byte)first; int offset = 1; while (offset < bytes.length) { int n = in.read(bytes, offset, bytes.length - offset); if (n < 0) throw invalid(); offset += n; } return true; }

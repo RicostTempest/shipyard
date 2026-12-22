@@ -26,10 +26,39 @@ class PythonDependencyRepositoryControllerTest {
     PythonDependencyCheckService checks;
     PythonDependencyMigrationService migrations;
     MockMvc mvc;
+    com.windsoft.shipyard.service.ConsoleAuthService auth = mock(com.windsoft.shipyard.service.ConsoleAuthService.class);
     @BeforeEach void setup() {
         repository = mock(PythonDependencyRepository.class); checks = mock(PythonDependencyCheckService.class); migrations = mock(PythonDependencyMigrationService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new PythonDependencyRepositoryController(repository, checks, migrations)).setControllerAdvice(new ApiExceptionHandler()).build();
+        mvc = MockMvcBuilders.standaloneSetup(new PythonDependencyRepositoryController(repository, checks, migrations, auth)).setControllerAdvice(new ApiExceptionHandler()).build();
     }
+    @Test void limitsCatalogScanToAdministrators() throws Exception {
+        com.windsoft.shipyard.dto.ConsoleSession session = new com.windsoft.shipyard.dto.ConsoleSession();
+        when(auth.current(any())).thenReturn(session);
+        session.setAuthenticated(true);
+        session.setUsername("operator");
+        String url = "/api/v2/dependency-repository/catalog/rebuild";
+        mvc.perform(post(url)).andExpect(status().isForbidden());
+        verify(repository, never()).rebuildCatalog();
+        session.setUsername("admin");
+        when(repository.rebuildCatalog()).thenReturn(Collections.singletonMap("files", 2));
+        mvc.perform(post(url)).andExpect(status().isOk()).andExpect(jsonPath("$.data.files").value(2));
+    }
+
+    @Test void pipActionsRequireRealAdminAndPreventCaching() throws Exception {
+        com.windsoft.shipyard.dto.ConsoleSession session = new com.windsoft.shipyard.dto.ConsoleSession();
+        when(auth.current(any())).thenReturn(session);
+        String url = "/api/v2/dependency-repository/pip/enable";
+        mvc.perform(post(url)).andExpect(status().isForbidden());
+        session.setAuthenticated(true);
+        session.setUsername("operator");
+        mvc.perform(post(url)).andExpect(status().isForbidden());
+        verify(repository, never()).managePip(anyString());
+        session.setUsername("admin");
+        when(repository.managePip("enable")).thenReturn(Collections.singletonMap("pipEnabled", true));
+        mvc.perform(post(url)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.pipEnabled").value(true));
+    }
+
     @Test void repositoryStatusUsesUnifiedBusinessEnvelope() throws Exception {
         when(repository.overview()).thenReturn(Collections.singletonMap("configured", false));
         mvc.perform(get("/api/v2/dependency-repository/settings")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0)).andExpect(jsonPath("$.data.configured").value(false));

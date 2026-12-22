@@ -94,6 +94,8 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
     @org.springframework.beans.factory.annotation.Autowired
     private PythonDependencyRepository dependencyRepository;
     @org.springframework.beans.factory.annotation.Autowired
+    private com.windsoft.shipyard.service.ImageArtifactStore imageArtifacts;
+    @org.springframework.beans.factory.annotation.Autowired
     private ProjectResourceStorage projectResourceStorage;
     @org.springframework.beans.factory.annotation.Autowired
     private RuntimeCommandRunner runtimeCommandRunner;
@@ -771,11 +773,14 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
             return executeCommandWithResult(spec.getCommand(), spec.getWorkingDirectory(), output, environment);
         }
         try {
+            if (imageArtifacts != null) imageArtifacts.prepareNativePython(environment.get("PYTHON_IMAGE"));
             if (!mode.isEmpty()) {
-                try (PythonDependencyRepository.Lease lease = "DELTA".equals(mode) && dependencyRepository != null
+                if (dependencyRepository != null) dependencyRepository.ensureDefault();
+                try (PythonDependencyRepository.Lease lease = dependencyRepository != null
                         ? dependencyRepository.acquire() : null) {
                     if (lease != null) {
-                        environment.put("SHIPYARD_DELTA_WHEEL_RESOURCES", lease.resources.toString());
+                        dependencyRepository.applyInstallCache(environment);
+                        if ("DELTA".equals(mode)) environment.put("SHIPYARD_DELTA_WHEEL_RESOURCES", lease.resources.toString());
                     }
                     Map<String, String> collectorEnv = new java.util.LinkedHashMap<>(environment);
                     collectorEnv.put("SHIPYARD_DEPENDENCY_PREFLIGHT_ONLY", "1");
@@ -801,7 +806,7 @@ public class DeployHistoryServiceImpl extends ServiceImpl<DeployHistoryMapper, D
                     dependencyRepository.applyEnvironment(environment);
                     String projectOnline = environment.get("SHIPYARD_DEPENDENCY_PROJECT_ONLINE");
                     if (projectOnline != null && !projectOnline.isEmpty()) {
-                        environment.put("PYTHON_ONLINE", projectOnline);
+                        environment.put("PYTHON_ONLINE", Boolean.toString(collection.autoPull && Boolean.parseBoolean(projectOnline)));
                     }
                     Path snapshot = preflight.directory;
                     try (java.io.InputStream input = new ClassPathResource("runtime/dependency-bundle.py").getInputStream()) {

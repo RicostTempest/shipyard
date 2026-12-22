@@ -30,6 +30,8 @@ import java.util.List;
  */
 @Service
 public class DbxDockerService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ImageArtifactStore artifacts;
     private static final String NAME = "shipyard-dbx";
     private static final String MANAGED = "io.shipyard.dbx.managed";
     private static final String ROOT = "io.shipyard.dbx.root";
@@ -94,7 +96,7 @@ public class DbxDockerService {
         if (!current.isCanManage() || current.isInstalled()) throw conflict("Docker 不可用或 DBX 容器已存在");
         Path root = validate(settings);
         String image = settings.getImage();
-        if (image == null || !image.matches("(?:t8y2/dbx|docker\\.cnb\\.cool/dbxio\\.com/dbx|shipyard-dbx):[A-Za-z0-9_.-]{1,128}")) {
+        if (!isDbxImage(image)) {
             throw new IllegalArgumentException("请选择已导入的 DBX 镜像");
         }
         String imageId = nativeImage(image);
@@ -255,9 +257,14 @@ public class DbxDockerService {
         Files.createDirectories(backups, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
     }
 
+    static boolean isDbxImage(String image) {
+        return image != null && image.matches("(?:t8y2/dbx|docker\\.cnb\\.cool/dbxio\\.com/dbx|shipyard-dbx):[A-Za-z0-9_.-]{1,128}");
+    }
+
     private String nativeImage(String reference) throws IOException {
         DockerRuntimePlatform daemon = DockerRuntimePlatform.daemon(commands);
         if (!daemon.supported()) throw new IllegalArgumentException("仅支持 Linux AMD64 / ARM64 Docker");
+        if (artifacts != null) artifacts.ensurePresent(reference, daemon.reference());
         String result = checked(15, "image", "inspect", "--format", "{{.Id}} {{.Os}} {{.Architecture}}", reference);
         for (String line : result.split("\\R")) {
             String[] fields = line.trim().split("\\s+");

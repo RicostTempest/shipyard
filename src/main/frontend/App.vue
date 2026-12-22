@@ -47,6 +47,7 @@ async function routeEnvironmentPaste(event: ClipboardEvent) {
   const files = Array.from(event.clipboardData?.files || []);
   if (files.length !== 1) return;
   const file = files[0];
+  if (route.path === "/projects" && !/^shipyard(?:-server)?(?:-\d[\w.-]*)?\.jar$/i.test(file.name)) return;
   const zip = /\.zip$/i.test(file.name);
   const jar = /\.jar$/i.test(file.name) && auth.enabled && auth.username === "admin";
   if (!zip && !jar) return;
@@ -77,6 +78,13 @@ const groups = [
       { path: "/projects", label: "项目与服务", icon: Boxes },
       { path: "/service-proxy", label: "服务代理", icon: Plug },
       { path: "/history", label: "发布记录", icon: History },
+    ],
+  },
+  {
+    id: "artifacts",
+    label: "制品",
+    icon: Package,
+    links: [
       { path: "/dependencies", label: "依赖仓库", icon: Package },
       { path: "/docker-images", label: "镜像仓库", icon: Layers },
     ],

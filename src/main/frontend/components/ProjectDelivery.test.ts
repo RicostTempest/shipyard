@@ -130,7 +130,6 @@ describe("服务交付弹窗", () => {
       addedScripts: 0,
     });
     const w = render("import");
-    await button(w, "创建项目").trigger("click");
     const event = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(event, "clipboardData", {
       value: { files: [], getData: () => '{"format":"shipyard-project"}' },
@@ -299,6 +298,25 @@ describe("服务交付弹窗", () => {
       expect(w.emitted("close")).toHaveLength(1);
     },
   );
+  it("detects a version ZIP from both root entries and only stages it", async () => {
+    const entries = ["manifest.json", "project.json"].map(name => {
+      const entry = new Uint8Array(46 + name.length);
+      const view = new DataView(entry.buffer);
+      view.setUint32(0, 0x02014b50, true);
+      view.setUint16(28, name.length, true);
+      entry.set(new TextEncoder().encode(name), 46);
+      return entry;
+    });
+    const tail = new Uint8Array(22);
+    const view = new DataView(tail.buffer);
+    view.setUint32(0, 0x06054b50, true);
+    view.setUint32(12, entries[0]!.length + entries[1]!.length, true);
+    const file = new File([...entries, tail], "renamed.zip");
+    const w = render("import", file);
+    await vi.waitFor(() => expect(w.get('[aria-pressed="true"]').text()).toContain("发布版本"));
+    expect(w.text()).toContain("renamed.zip");
+    expect(api).not.toHaveBeenCalled();
+  });
   it("stages a pasted resource as an update and stops if the server cannot match it", async () => {
     const w = render("import", new File(["resource"], "unmatched.zip"));
     await flushPromises();

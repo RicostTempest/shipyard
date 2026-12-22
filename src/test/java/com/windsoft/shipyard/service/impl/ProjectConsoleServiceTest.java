@@ -40,7 +40,7 @@ class ProjectConsoleServiceTest {
         service.profile(7L, profile);
         Map<String, String> env = service.environment(7L, null);
         assertEquals("false", env.get("PYTHON_ONLINE"));
-        assertEquals(temp.resolve("dependencies/cache").toString(), env.get("UV_CACHE_DIR"));
+        assertEquals(temp.resolve("dependencies/install-cache").toString(), env.get("UV_CACHE_DIR"));
         assertFalse(env.get("SHIPYARD_PARAMETER_NAMES").contains("UV_CACHE_DIR"));
         assertFalse(env.get("SHIPYARD_PARAMETER_NAMES").contains("SHIPYARD_DEPENDENCY_RESOURCES"));
         profile.setRuntime("JAVA"); service.profile(7L, profile);

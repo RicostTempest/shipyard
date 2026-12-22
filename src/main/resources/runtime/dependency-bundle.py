@@ -102,7 +102,10 @@ def collect_wheels(pinned, destination, offline=False, *, resources=Path('/wheel
     command = [sys.executable, '-m', 'pip', 'download', '--disable-pip-version-check', '--no-cache-dir',
                '--no-deps', '--prefer-binary', '--require-hashes', '-r', str(pinned),
                '-d', str(downloaded)]
-    command += links
+    # The compatible wheels have already been selected by digest. A same-name,
+    # different local wheel must not shadow an upstream file locked by its hash.
+    if offline or built_sources is None:
+        command += links
     if offline:
         command += ['--no-index']
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
@@ -136,7 +139,13 @@ def collect_wheels(pinned, destination, offline=False, *, resources=Path('/wheel
     return built
 
 
-def repository_wheel_provenance(resources):
+def repository_file(resources, sha, name):
+    variant = resources / '.variants' / sha / name
+    no_links(variant)
+    return variant if variant.is_file() else resources / name
+
+
+def repository_wheel_provenance(resources, required=None):
     """Validate server-owned wheel provenance before using an original lock digest."""
     resources = Path(resources)
     mappings = resources / '.shipyard-cache'
@@ -161,7 +170,9 @@ def repository_wheel_provenance(resources):
         hashes = info.get('sourceHashes')
         if not isinstance(hashes, list) or not hashes or len(hashes) > 100 or any(not isinstance(h, str) or not re.fullmatch(r'[a-f0-9]{64}', h) for h in hashes):
             raise ValueError('Invalid original cache digests')
-        wheel = resources / name
+        if required is not None and sha not in required and not required.intersection(hashes):
+            continue
+        wheel = repository_file(resources, sha, name)
         no_links(wheel)
         if not wheel.is_file():
             continue
@@ -175,7 +186,7 @@ def repository_wheel_provenance(resources):
             meta = BytesParser().parsebytes(archive.read(metadata[0]))
         if meta['Name'] != info.get('name') or meta['Version'] != info.get('version'):
             raise ValueError('Migrated wheel identity does not match provenance')
-        provenance[name] = info
+        provenance[wheel] = info
     return provenance
 
 
@@ -423,7 +434,7 @@ def build(args):
     print(json.dumps({'state':'SUCCESS','files':len(files) if metadata else 0,'included':sum(f['included'] for f in files) if metadata else 0}))
 
 def prepare_bundle(code, root, archive_sha256=None, *, expected_mode=None, embedded_sizes=None,
-                   validate_only=False, repository=None):
+                   validate_only=False, repository=None, links=None):
     bundle = code / MARKER
     if not bundle.exists():
         return None
@@ -478,7 +489,7 @@ def prepare_bundle(code, root, archive_sha256=None, *, expected_mode=None, embed
             no_links(resource)
             available = resource.is_file() and resource.stat().st_size == f['size'] and digest(resource) == sha
             if not available and not f['included'] and not resource.exists() and repository is not None:
-                resource = repository / name
+                resource = repository_file(repository, sha, name)
                 no_links(resource)
                 available = resource.is_file() and resource.stat().st_size == f['size'] and digest(resource) == sha
         if available:
@@ -497,14 +508,14 @@ def prepare_bundle(code, root, archive_sha256=None, *, expected_mode=None, embed
         return [f['name'] for f, _ in selected]
     if validate_only:
         return selected
-    resolved = code.parent / 'dependency-links'
+    resolved = links or code.parent / 'dependency-links'
     no_links(resolved)
     for f, _ in selected:
         destination = bank / f['sha256'] / f['name']
         no_links(destination)
         if destination.exists() and (not destination.is_file() or destination.stat().st_size != f['size'] or digest(destination) != f['sha256']):
             raise ValueError('Existing dependency resource is corrupt; repair the wheel store')
-    resolved.mkdir(exist_ok=True)
+    resolved.mkdir(parents=True, exist_ok=True)
     for f, resource in selected:
         destination = bank / f['sha256'] / f['name']
         if not destination.exists():
@@ -523,7 +534,7 @@ def prepare_bundle(code, root, archive_sha256=None, *, expected_mode=None, embed
         if destination.stat().st_size != f['size'] or digest(destination) != f['sha256']:
             raise ValueError('Existing dependency resource is corrupt; repair the wheel store')
         no_links(resolved / f['name'])
-        shutil.copyfile(destination, resolved / f['name'])
+        stage_install_file(destination, resolved / f['name'], f['sha256'])
     return resolved
 
 
@@ -622,16 +633,24 @@ class LockedWheelMissing(ValueError):
     pass
 
 
-def select_repository_wheels(pins, repository, wheelhouse):
+def select_repository_wheels(pins, repository, wheelhouse, *, legacy=False):
     """Resolve compatible locked wheels using the repository alone."""
     from pip._vendor.packaging.tags import sys_tags
     from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
 
     no_links(repository)
-    provenance = repository_wheel_provenance(repository)
+    pins = list(pins)
+    required = {sha for _, _, hashes in pins for sha in hashes}
+    provenance = repository_wheel_provenance(repository, None if legacy else required)
     tags = {tag: rank for rank, tag in enumerate(sys_tags())}
     candidates = {}
-    for wheel in sorted(repository.glob('*.whl')):
+    variants = repository / '.variants'
+    no_links(variants)
+    wheels = list(repository.glob('*.whl'))
+    for directory in variants.iterdir() if variants.is_dir() else ():
+        if not directory.is_symlink() and re.fullmatch('[a-f0-9]{64}', directory.name):
+            wheels.extend(directory.glob('*.whl'))
+    for wheel in sorted(wheels):
         if wheel.is_symlink() or not wheel.is_file():
             continue
         try:
@@ -646,12 +665,15 @@ def select_repository_wheels(pins, repository, wheelhouse):
         versions = sorted(entry for entry in candidates.get(canonicalize_name(requirement.name), ())
                           if entry[2] in requirement.specifier)
         compatible = [entry for entry in versions if entry[0] < len(tags)]
+        # Exact lock bytes take precedence over a recovered or locally built equivalent.
+        compatible.sort(key=lambda row: row[3] in provenance)
         for _, _, _, wheel in compatible:
             sha = digest(wheel)
-            original = provenance.get(wheel.name)
+            original = provenance.get(wheel)
             if original and sha != original['sha256']:
                 raise ValueError('Migrated cache wheel has changed: ' + wheel.name)
-            if sha in hashes or (original and hashes.intersection(original['sourceHashes'])):
+            if (legacy and not hashes and wheel.parent == repository and not original) or sha in hashes or (
+                    original and hashes.intersection(original['sourceHashes'])):
                 origin = original['origin'] if original else 'COLLECTED'
                 source_hashes = original['sourceHashes'] if original else []
                 selected.append(stage_locked_wheel(wheel, wheelhouse, sha, source_hashes, origin, line))
@@ -662,17 +684,56 @@ def select_repository_wheels(pins, repository, wheelhouse):
     return selected, missing
 
 
+def stage_install_file(wheel, target, sha):
+    # uv validates local file freshness by path and mtime. A fresh per-release
+    # copy must keep both stable for the same verified bytes, including FULL.
+    shutil.copyfile(wheel, target)
+    stamp = 946684800 + int(sha[:8], 16) % 700000000
+    os.utime(target, (stamp, stamp))
+
+
 def stage_locked_wheel(wheel, wheelhouse, sha, source_hashes, origin, pin):
     target = wheelhouse / wheel.name
     if not target.exists():
-        shutil.copyfile(wheel, target)
+        stage_install_file(wheel, target, sha)
     if digest(target) != sha:
         raise ValueError('Wheel file changed or conflicts with the selected wheel: ' + wheel.name)
     return {'fileName': wheel.name, 'sha256': sha, 'sourceHashes': source_hashes,
             'origin': origin, 'pin': pin}
 
 
-def download_missing_wheels(pins, index_options, repository, wheelhouse, *, allow_repository_conflict=False):
+def local_source_pins(missing, repository):
+    from pip._vendor.packaging.utils import canonicalize_name, parse_sdist_filename
+    sources = {}
+    for file in repository.iterdir() if repository.is_dir() else ():
+        if file.is_symlink() or not file.is_file() or not file.name.endswith(('.tar.gz', '.zip')):
+            continue
+        try:
+            name, version = parse_sdist_filename(file.name)
+        except ValueError:
+            continue
+        sources.setdefault(name, []).append((version, file))
+    for line, req, hashes, reason in missing:
+        for version, file in sources.get(canonicalize_name(req.name), ()):
+            if version in req.specifier and digest(file) in hashes:
+                yield line, req, hashes, file
+                break
+
+
+def build_local_sources(missing, repository, wheelhouse, *, receipts=False):
+    selected = []
+    for line, req, hashes, source in local_source_pins(missing, repository):
+        # Use an explicit, verified input. Build isolation may only read local build dependencies.
+        try:
+            selected.extend(download_missing_wheels([(line, req, hashes)], [], repository, wheelhouse,
+                            write_receipts=receipts, source=source))
+        except LockedWheelMissing:
+            print('WHEEL_BUILD_MISSING: ' + source.name, flush=True)
+    complete = {entry['pin'] for entry in selected}
+    return selected, [row for row in missing if row[0] not in complete]
+
+
+def download_missing_wheels(pins, index_options, repository, wheelhouse, *, write_receipts=False, source=None, legacy=False):
     """Fetch only missing pins and capture the verified source digest for built wheels."""
     from pip._vendor.packaging.tags import sys_tags
     from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
@@ -686,7 +747,18 @@ def download_missing_wheels(pins, index_options, repository, wheelhouse, *, allo
                 pin = temporary / 'pin.txt'
                 pin.write_text('\n'.join([*index_options, line]) + '\n')
                 built = {}
-                collect_wheels(pin, temporary / 'wheels', resources=repository, built_sources=built)
+                if source is not None:
+                    locked = digest(source)
+                    if locked not in hashes:
+                        raise ValueError('Local source changed: ' + source.name)
+                    pin.write_text(source.resolve().as_uri() + ' --hash=sha256:' + locked + '\n')
+                if legacy and not hashes:
+                    subprocess.run([sys.executable, '-m', 'pip', 'download', '--disable-pip-version-check',
+                                    '--no-cache-dir', '--no-deps', '--only-binary=:all:', '-d',
+                                    str(temporary / 'wheels'), str(requirement)], check=True)
+                else:
+                    collect_wheels(pin, temporary / 'wheels', resources=repository, built_sources=built,
+                                   offline=source is not None)
                 wheels = list((temporary / 'wheels').glob('*.whl'))
                 if len(wheels) != 1:
                     raise ValueError('Expected one wheel for ' + str(requirement))
@@ -695,14 +767,19 @@ def download_missing_wheels(pins, index_options, repository, wheelhouse, *, allo
                 sha = digest(wheel)
                 source_hashes = built.get(wheel.name, [])
                 if (name != canonicalize_name(requirement.name) or version not in requirement.specifier
-                        or not supported.intersection(tags) or not hashes.intersection(source_hashes or [sha])):
+                        or not supported.intersection(tags)
+                        or (not (legacy and not hashes) and not hashes.intersection(source_hashes or [sha]))):
                     raise ValueError('Wheel failed lock or compatibility check: ' + wheel.name)
-                existing = repository / wheel.name
-                no_links(existing)
-                if not allow_repository_conflict and existing.exists() and (not existing.is_file() or digest(existing) != sha):
-                    raise ValueError('仓库同名 Wheel 摘要不同，不能自动补齐：' + wheel.name + '。请核对锁文件和仓库来源。')
                 origin = 'BUILT' if source_hashes else 'COLLECTED'
                 selected.append(stage_locked_wheel(wheel, wheelhouse, sha, source_hashes, origin, line))
+                if write_receipts:
+                    # Publish a receipt only after this locked distribution is complete.
+                    receipts = wheelhouse.with_name(wheelhouse.name + '-receipts')
+                    receipts.mkdir(exist_ok=True)
+                    pending = receipts / (sha + '.tmp')
+                    receipt = {key: value for key, value in selected[-1].items() if key != 'pin'}
+                    pending.write_text(json.dumps(receipt), encoding='utf-8')
+                    pending.replace(receipts / (sha + '.json'))
         except subprocess.CalledProcessError as error:
             raise LockedWheelMissing('未能补齐锁定的 Wheel：' + requirement.name + str(requirement.specifier)) from error
     return selected
@@ -720,13 +797,15 @@ def export_repository_wheels(pinned, wheelhouse, offline, repository=Path('/whee
     _, missing = select_repository_wheels(list(active_pins(text)), repository, wheelhouse)
     if not missing:
         return
+    supplements, missing = build_local_sources(missing, repository, wheelhouse, receipts=True)
     report_missing_wheels(missing)
-    if offline:
+    if offline and missing:
         _, req, _, reason = missing[-1]
         raise LockedWheelMissing(f'离线依赖收集失败，共 {len(missing)} 项，最后一项 {req.name}{req.specifier}（{reason}）')
     index_options = [line for line in text.splitlines() if line.startswith(('--index-url ', '--extra-index-url '))]
-    supplements = download_missing_wheels(
-        [row[:3] for row in missing], index_options, repository, wheelhouse, allow_repository_conflict=True)
+    if missing:
+        supplements.extend(download_missing_wheels(
+            [row[:3] for row in missing], index_options, repository, wheelhouse, write_receipts=True))
     collected = wheelhouse.with_name(wheelhouse.name + '-distributions')
     collected.mkdir()
     provenance = []
@@ -745,6 +824,25 @@ def write_selected_requirements(pinned, selected):
         pin = re.sub(r' --hash=sha256:[a-f0-9]{64}', '', entry['pin']).rstrip()
         lines.append(pin + ' --hash=sha256:' + entry['sha256'])
     pinned.write_text('\n'.join(dict.fromkeys(lines)) + '\n', encoding='utf-8')
+
+
+def legacy_registry_pins(path):
+    """Accept exact registry pins only. Delegate includes, URLs and ranges to the legacy resolver."""
+    from pip._vendor.packaging.requirements import Requirement, InvalidRequirement
+
+    lines = []
+    for raw in re.sub(r'\\\r?\n[ \t]*', ' ', path.read_text(encoding='utf-8-sig')).splitlines():
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+==[A-Za-z0-9_.!+-]+(?: --hash=sha256:[0-9a-f]{64})*', line):
+            return None
+        try:
+            Requirement(line.split(' ', 1)[0])
+        except InvalidRequirement:
+            return None
+        lines.append(line)
+    return '\n'.join(lines)
 
 
 def managed_wheels(online, image_id):
@@ -769,19 +867,25 @@ def managed_wheels(online, image_id):
         if (code / MARKER).exists():
             (work / 'portable-preflight').touch()
             return use_existing_install('embedded dependency bundle')
-        if not (code / 'pyproject.toml').is_file():
-            return use_existing_install('requirements.txt project', resolve=True)
-        pinned = work / 'locked-requirements.txt'
-        try:
-            text = requirements(code, pinned, offline=True)
-        except NonRegistryRequirements:
-            return use_existing_install('non-registry dependencies', resolve=True)
+        legacy = not (code / 'pyproject.toml').is_file()
+        if legacy:
+            text = legacy_registry_pins(code / 'requirements.txt')
+            if text is None:
+                return use_existing_install('complex requirements.txt project', resolve=True)
+        else:
+            try:
+                text = requirements(code, work / 'locked-requirements.txt', offline=True)
+            except NonRegistryRequirements:
+                return use_existing_install('non-registry dependencies', resolve=True)
         index_options = [line for line in text.splitlines() if line.startswith(('--index-url ', '--extra-index-url '))]
         wheelhouse.mkdir()
-        selected, missing = select_repository_wheels(list(active_pins(text)), repository, wheelhouse)
+        selected, missing = select_repository_wheels(list(active_pins(text)), repository, wheelhouse, legacy=legacy)
+        if missing:
+            built, missing = build_local_sources(missing, repository, wheelhouse)
+            selected.extend(built)
         if missing:
             report_missing_wheels(missing)
-            pending.write_text(json.dumps({'identity': identity, 'indexes': index_options, 'files': selected,
+            pending.write_text(json.dumps({'identity': identity, 'indexes': index_options, 'files': selected, 'legacyPins': legacy,
                                            'missing': [row[0] for row in missing]}), encoding='utf-8')
             return False
     else:
@@ -790,9 +894,11 @@ def managed_wheels(online, image_id):
         if identity != {'archiveSha256': digest(source), 'imageId': image_id}:
             raise ValueError('Wheel collection input changed')
         pins = list(active_pins('\n'.join(previous['missing'])))
-        found, missing = select_repository_wheels(pins, repository, wheelhouse)
+        legacy = previous.get('legacyPins', False)
+        found, missing = select_repository_wheels(pins, repository, wheelhouse, legacy=legacy)
         selected.extend(found)
-        selected.extend(download_missing_wheels([row[:3] for row in missing], index_options, repository, wheelhouse))
+        selected.extend(download_missing_wheels([row[:3] for row in missing], index_options, repository,
+                                                wheelhouse, legacy=legacy))
     write_selected_requirements(snapshot / 'wheel-requirements.txt', selected)
     files = {}
     for entry in selected:

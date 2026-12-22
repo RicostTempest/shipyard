@@ -36,6 +36,8 @@ public class DockerImageService {
     private final RuntimeCommandRunner runner;
     private final ObjectMapper mapper;
     private final PythonBaseImageService transfers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ImageArtifactStore artifacts;
 
     /** 读取 Docker daemon 提供的本地镜像和可确认的架构。
      * @return 每个镜像标签及未打标签镜像一行的列表
@@ -110,6 +112,10 @@ public class DockerImageService {
         transfers.runImageMutation(() -> {
             transferArchive("load", "--input", archive, null);
             docker(HttpStatus.CONFLICT, "归档加载后无法解析项目镜像", "image", "inspect", "--format", "{{.Id}}", reference);
+            if (artifacts != null) {
+                try { artifacts.captureExisting(withTag(reference)); }
+                catch (IOException error) { throw new ResponseStatusException(HttpStatus.CONFLICT, "项目镜像已加载，归档入库失败", error); }
+            }
         });
     }
 

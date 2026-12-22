@@ -1,8 +1,9 @@
 <!-- @author xiesong @date 2026-11-22 @description 服务器 Docker 镜像列表、归档上传和导入状态 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { Package, RefreshCw, Search, Trash2, Upload } from "@lucide/vue";
+import { Archive, Download, Package, RefreshCw, Search, Trash2, Upload } from "@lucide/vue";
 import { RouterLink } from "vue-router";
+import ImageArtifacts from "../components/ImageArtifacts.vue";
 import Modal from "../components/Modal.vue";
 import ImageArchivePicker from "../components/ImageArchivePicker.vue";
 import { api, auth, errorText, json } from "../api";
@@ -11,6 +12,7 @@ import type { DockerImage } from "../types";
 import StatusNotice from "../components/StatusNotice.vue";
 
 type ImportJob = { id: string; archiveName?: string; state: "RUNNING" | "SUCCESS" | "FAILED"; message: string; output: string };
+const archivesOpen = ref(false);
 const endpoint = "/docker-images";
 const lifecycle = new AbortController();
 const images = ref<DockerImage[]>([]);
@@ -25,8 +27,8 @@ const importError = ref("");
 const jobsError = ref("");
 const uploading = ref(false);
 const progress = ref<number>();
-const removing = ref("");
-const importBusy = computed(() => uploading.value || active.value || Boolean(removing.value));
+const busyReference = ref("");
+const importBusy = computed(() => uploading.value || active.value || Boolean(busyReference.value));
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase();
   return images.value.filter((row) => `${row.reference} ${row.id}`.toLowerCase().includes(term));
@@ -127,11 +129,32 @@ async function upload() {
   } finally { uploading.value = false; request = undefined; }
 }
 
-async function remove(image: DockerImage) {
-  if (removing.value || !auth.fullCapabilities || active.value) return;
-  removing.value = image.reference;
+const exporting = ref("");
+async function capture(image: DockerImage, download = false) {
+  if (importBusy.value || !auth.fullCapabilities) return;
+  busyReference.value = image.reference;
   try {
-    if (!(await confirmAction("删除镜像", `从服务器 Docker 删除 ${image.reference}？`, "删除镜像"))) return;
+    if (download) exporting.value = image.reference;
+    const artifact = await api<{ sha256: string }>(endpoint + "/artifacts", {
+      ...json("POST", { reference: image.reference, id: image.id }),
+      signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(2100000)]),
+    });
+    if (!download) return notify("镜像已保存到「镜像归档」");
+    if (!/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new Error("镜像归档摘要无效，请重新导出");
+    const link = document.createElement("a");
+    link.href = `/api/v2${endpoint}/artifacts/${artifact.sha256}/download`;
+    link.download = "";
+    link.click();
+    notify("已请求下载镜像，可在「镜像归档」重新下载");
+  } catch (e) { if (!lifecycle.signal.aborted) notify(errorText(e), true); }
+  finally { busyReference.value = ""; exporting.value = ""; }
+}
+
+async function remove(image: DockerImage) {
+  if (importBusy.value || !auth.fullCapabilities) return;
+  busyReference.value = image.reference;
+  try {
+    if (!(await confirmAction("删除镜像", `从服务器 Docker 删除 ${image.reference}？已保存的镜像归档将保留。`, "删除镜像"))) return;
     await api(endpoint + "/remove", { ...json("POST", { reference: image.reference, id: image.id }), signal: signal() });
     notify("镜像引用已删除");
     await loadImages();
@@ -140,7 +163,7 @@ async function remove(image: DockerImage) {
       notify(errorText(e), true);
       await loadImages();
     }
-  } finally { removing.value = ""; }
+  } finally { busyReference.value = ""; }
 }
 
 onMounted(refresh);
@@ -152,13 +175,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="panel image-panel" aria-labelledby="docker-image-title">
+  <section v-if="archivesOpen" class="panel image-panel" aria-label="镜像归档">
+    <ImageArtifacts @back="archivesOpen = false; refresh()" />
+  </section>
+  <section v-show="!archivesOpen" class="panel image-panel" aria-labelledby="docker-image-title">
     <div class="image-heading">
       <div>
         <h2 id="docker-image-title">服务器镜像</h2>
-        <p v-if="!auth.fullCapabilities" class="help">导入与删除镜像需要在<RouterLink class="text-link" to="/settings">环境准备</RouterLink>解锁维护能力。</p>
+        <p class="help">带标签的镜像导入时自动归档。可在「镜像归档」下载 TAR 文件或将镜像恢复到 Docker。</p>
+        <p v-if="!auth.fullCapabilities" class="help">导入、导出与删除镜像需要在<RouterLink class="text-link" to="/settings">环境准备</RouterLink>解锁维护能力。</p>
+        <p v-else class="help">导出会保存或复用所选标签的归档，并下载可用 docker load 导入的 .tar 文件。</p>
       </div>
       <div class="actions">
+        <button id="image-archives" class="button secondary" :disabled="importBusy" @click="archivesOpen = true"><Archive :size="15" />镜像归档</button>
         <button class="button secondary" :disabled="loading" @click="refresh"><RefreshCw :size="15" />刷新</button>
         <button type="button" class="button primary" aria-haspopup="dialog" :disabled="!auth.fullCapabilities || importBusy" @click="importError = ''; importOpen = true">
           <Upload :size="15" aria-hidden="true" />导入镜像
@@ -167,6 +196,7 @@ onBeforeUnmount(() => {
     </div>
 
     <StatusNotice v-if="listError" variant="error" :message="listError" />
+    <StatusNotice v-if="exporting" variant="pending" :message="`正在准备 ${exporting} 的镜像归档，请保持页面打开…`" />
     <Modal v-if="importOpen" title="导入 Docker 镜像" @close="closeImport">
       <div class="image-import-form">
         <p class="help">使用 <code>docker save</code> 生成的归档。导入可能更新服务器上的同名标签。</p>
@@ -200,7 +230,7 @@ onBeforeUnmount(() => {
                 <span>{{ image.tag === "<none>" ? "无标签" : image.tag }}</span>
                 <span> · {{ architectureLabel(image.platforms) }}</span>
                 <span v-if="image.size"> · {{ image.size }}</span>
-                <div><code :title="image.id">{{ shortId(image.id) }}</code><span v-if="image.createdAt"> · {{ image.createdAt.slice(0, 10) }}</span></div>
+                <div><code :title="image.id">{{ shortId(image.id) }}</code><span v-if="image.createdAt"> · {{ image.createdAt }}</span></div>
               </div>
             </td>
             <td class="image-desktop-meta">{{ image.tag === "<none>" ? "—" : image.tag }}</td>
@@ -208,7 +238,10 @@ onBeforeUnmount(() => {
             <td class="image-desktop-meta"><code :title="image.id">{{ shortId(image.id) }}</code></td>
             <td class="image-desktop-meta">{{ image.size || "—" }}</td>
             <td class="image-desktop-meta image-created">{{ image.createdAt || "—" }}</td>
-            <td v-if="auth.fullCapabilities"><div class="row-actions"><button class="icon-button" :disabled="uploading || active || Boolean(removing)" :aria-label="`删除 ${image.reference}`" title="删除镜像" @click="remove(image)"><Trash2 :size="16" /></button></div></td>
+            <td v-if="auth.fullCapabilities"><div class="row-actions">
+              <button v-if="image.reference !== image.id" class="icon-button" :disabled="importBusy" :aria-label="`导出镜像 ${image.reference}`" title="导出镜像 (.tar)" @click="capture(image, true)"><Download :size="16" /></button>
+              <button v-if="image.reference !== image.id" class="icon-button" :disabled="importBusy" :aria-label="`保存归档 ${image.reference}`" title="保存到镜像归档" @click="capture(image)"><Archive :size="16" /></button>
+              <button class="icon-button" :disabled="importBusy" :aria-label="`删除 ${image.reference}`" title="删除镜像" @click="remove(image)"><Trash2 :size="16" /></button></div></td>
           </tr>
         </tbody>
       </table>
@@ -222,7 +255,7 @@ onBeforeUnmount(() => {
     </div>
   </section>
 
-  <section v-if="jobs.length || jobsError" class="panel image-panel" aria-labelledby="docker-import-title">
+  <section v-if="!archivesOpen && (jobs.length || jobsError)" class="panel image-panel" aria-labelledby="docker-import-title">
     <h2 id="docker-import-title">最近导入</h2>
     <StatusNotice v-if="jobsError" variant="error" :message="jobsError" />
     <StatusNotice v-for="job in jobs" :key="job.id" :variant="job.state === 'RUNNING' ? 'pending' : job.state === 'SUCCESS' ? 'success' : 'error'" :title="job.archiveName" :message="job.message">
@@ -234,24 +267,37 @@ onBeforeUnmount(() => {
 <style scoped>
 .image-import-form { display: grid; gap: 14px; }
 
-.image-panel { display: grid; gap: 16px; padding: 20px; min-width: 0; }
+.image-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 20px; min-width: 0; container: images / inline-size; overflow-wrap: anywhere; }
 .image-panel + .image-panel { margin-top: 20px; }
 .image-heading, .image-toolbar, .image-search { display: flex; align-items: center; gap: 12px; }
 .image-heading, .image-toolbar { justify-content: space-between; flex-wrap: wrap; }
 .image-heading { align-items: flex-start; }
 .image-heading .help { margin: 6px 0 0; }
 .image-panel h2 { margin: 0; }
-.image-search { flex-direction: row; flex: 0 1 22rem; }
+.image-search { flex-direction: row; flex: 0 1 22rem; min-width: 0; }
+.image-search input { min-width: 0; }
 .image-search svg { flex: none; color: var(--muted); }
-.image-created { white-space: nowrap; }
+.image-panel .table-wrap { margin-inline: 0; overflow: visible; }
+.table-wrap table { table-layout: fixed; white-space: normal; }
+.table-wrap :is(th, td) { padding: 13px 8px; overflow-wrap: anywhere; }
+.table-wrap th:nth-child(3) { width: 105px; }
+.table-wrap th:nth-child(4) { width: 112px; }
+.table-wrap th:nth-child(5) { width: 90px; }
+.table-wrap .image-created, .table-wrap th:nth-child(6) { width: 140px; }
+.table-wrap th.right { width: 112px; }
+.row-actions { flex-wrap: wrap; gap: 5px; }
 .image-mobile-meta { display: none; }
 .image-output { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-td:first-child { overflow-wrap: anywhere; }
 @media (max-width: 550px) {
   .image-panel { padding: 14px; }
-  .image-search { flex-basis: 100%; }
-  .image-panel .table-wrap table { min-width: 0; }
+}
+@container images (max-width: 880px) {
   .image-desktop-meta { display: none; }
-  .image-mobile-meta { display: block; margin-top: 4px; }
+  .image-mobile-meta { display: block; margin-top: 4px; line-height: 1.65; }
+}
+@container images (max-width: 480px) {
+  .image-search { flex-basis: 100%; }
+  .table-wrap :is(th, td) { padding-inline: 2px; }
+  .table-wrap th.right { width: 100px; }
 }
 </style>

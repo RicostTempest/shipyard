@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { projectText } from "../deliveryPaste";
+import { environmentPaste, isEnvironmentZip } from "../environmentPaste";
 import {
   loadProjectPreferences,
   saveProjectPreferences,
@@ -1069,17 +1071,23 @@ async function runtimeAction(action: "bind" | "start" | "stop" | "unbind") {
     runtimeBusy.value = false;
   }
 }
-function pasteServiceResource(event: ClipboardEvent) {
+async function pasteServiceResource(event: ClipboardEvent) {
   const target = event.target instanceof Element ? event.target : null;
   if (
     event.defaultPrevented || delivery.value || deploymentQueue.open ||
     document.querySelector('[role="dialog"]') ||
     target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')
   ) return;
-  const file = event.clipboardData?.files[0];
+  const data = event.clipboardData;
+  if (!data || data.files.length > 1) return;
+  const file = data.files[0] || projectText(data.getData("text/plain"));
   if (!file) return;
   event.preventDefault();
-  delivery.value = { mode: "import", initialFile: file };
+  if (/\.zip$/i.test(file.name) && file.size >= 30 && await isEnvironmentZip(file).catch(() => false)) {
+    if (!delivery.value && !(await router.push("/settings"))) environmentPaste.value = { file, kind: "zip" };
+    return;
+  }
+  if (!delivery.value && !document.querySelector('[role="dialog"]')) delivery.value = { mode: "import", initialFile: file };
 }
 onMounted(() => {
   void load();

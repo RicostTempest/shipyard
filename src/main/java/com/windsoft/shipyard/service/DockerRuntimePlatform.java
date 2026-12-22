@@ -61,17 +61,27 @@ final class DockerRuntimePlatform {
         return image.endsWith("-arm64") ? image : image + "-arm64";
     }
 
+    private static boolean validRuntimeLabels(String json) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode labels = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+            return labels != null && "2".equals(labels.path("io.pywork.runtime").asText())
+                    && "0.13.7".equals(labels.path("io.pywork.uv.version").asText());
+        } catch (java.io.IOException invalid) {
+            return false;
+        }
+    }
+
     static NativeImage requireArmBuildImage(RuntimeCommandRunner runner, String image) {
         DockerRuntimePlatform daemon = daemon(runner);
         if (!daemon.supported()) throw new IllegalArgumentException("ARM64 依赖导出需要 Linux Docker");
         String reference = armReference(image);
         RuntimeCommandRunner.Result inspection = runner.run(Arrays.asList("docker", "image", "inspect", "--format",
-                "{{.Id}} {{.Os}} {{.Architecture}} {{index .Config.Labels \"io.pywork.runtime\"}} {{index .Config.Labels \"io.pywork.uv.version\"}}", reference), null, 30);
+                "{{.Id}} {{.Os}} {{.Architecture}} {{json .Config.Labels}}", reference), null, 30);
         if (inspection.getExitCode() == 0) {
             for (String line : inspection.getOutput().split("\\R")) {
-                String[] fields = line.trim().split("\\s+");
-                if (fields.length == 5 && fields[0].matches("sha256:[a-f0-9]{64}") && "linux".equals(fields[1])
-                        && "arm64".equals(architecture(fields[2])) && "2".equals(fields[3]) && "0.13.7".equals(fields[4])) {
+                String[] fields = line.trim().split("\\s+", 4);
+                if (fields.length == 4 && fields[0].matches("sha256:[a-f0-9]{64}") && "linux".equals(fields[1])
+                        && "arm64".equals(architecture(fields[2])) && validRuntimeLabels(fields[3])) {
                     return new NativeImage(fields[0], "linux/arm64");
                 }
             }

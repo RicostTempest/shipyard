@@ -50,10 +50,14 @@ def cached_object(file):
     return value, sorted(set(hashes))
 
 
+def fail_scan(error):
+    raise error
+
+
 def regular_tree(directory):
     files = []
     size = 0
-    for current, directories, names in os.walk(directory, followlinks=False):
+    for current, directories, names in os.walk(directory, followlinks=False, onerror=fail_scan):
         for name in directories:
             if (Path(current) / name).is_symlink():
                 raise ValueError('Symlink inside cached wheel')
@@ -150,7 +154,18 @@ def migrate(cache, output, *, locked_hashes=None, repository=None):
     cache = cache.resolve(strict=True)
     archives = {p.name: p for bucket in cache.glob('archive-v*') if bucket.is_dir() and not bucket.is_symlink() for p in bucket.iterdir() if p.is_dir() and not p.is_symlink()}
     sources = {}
+    unverified = {}
     errors = []
+    def issue(path, reason, filename=None, hashes=()):
+        if len(errors) >= 5000:
+            raise ValueError('Too many cache issues')
+        item = {'entry': path.relative_to(cache).as_posix(), 'reason': str(reason)[:512]}
+        if filename and isinstance(filename, str) and len(filename) <= 255:
+            item['fileName'] = filename
+        if hashes:
+            item['sourceHashes'] = sorted(hashes)[:100]
+        errors.append(item)
+
     def reference(archive, hashes, filename=None):
         resolved = archive.resolve(strict=True)
         if resolved not in archives.values():
@@ -160,9 +175,9 @@ def migrate(cache, output, *, locked_hashes=None, repository=None):
         if filename:
             current['filename'] = filename
     scanned = 0
-    for current, directories, names in os.walk(cache, followlinks=False):
+    for current, directories, names in os.walk(cache, followlinks=False, onerror=fail_scan):
         directories[:] = [name for name in directories if not (Path(current) / name).is_symlink() and not name.startswith(('archive-v', '.git'))]
-        if locked_hashes is not None and Path(current) == cache:
+        if Path(current) == cache:
             directories[:] = [name for name in directories if name.startswith(('wheels-v', 'sdists-v'))]
         for name in sorted(names):
             scanned += 1
@@ -171,15 +186,23 @@ def migrate(cache, output, *, locked_hashes=None, repository=None):
             file = Path(current) / name
             if file.is_symlink() or not file.is_file():
                 continue
-            if name.endswith(('.http', '.rev')):
+            if name.endswith(('.http', '.rev')) and any(
+                    part.startswith(('wheels-v', 'sdists-v')) for part in file.relative_to(cache).parts):
+                filename, hashes = None, []
                 try:
                     value, hashes = cached_object(file)
+                    if not hashes and locked_hashes is None and len(value) >= 3 and isinstance(value[2], str) and value[2].endswith('.whl'):
+                        if value[0] in archives:
+                            unverified[archives[value[0]]] = value[2]
+                        else:
+                            issue(file, '缺少来源摘要和归档', value[2])
                     if not hashes or (locked_hashes is not None and not locked_hashes.intersection(hashes)):
                         continue
                     if any(part.startswith('wheels-v') for part in file.relative_to(cache).parts):
                         if len(value) < 3 or not isinstance(value[2], str) or not value[2].endswith('.whl'):
                             continue
-                        name = safe_name(value[2])
+                        filename = value[2]
+                        name = safe_name(filename)
                         if name.name != value[2] or (repository is not None and (repository / name).exists()):
                             continue
                         if value[0] not in archives:
@@ -193,8 +216,7 @@ def migrate(cache, output, *, locked_hashes=None, repository=None):
                             if wheel.name != 'src' and wheel.is_dir():
                                 reference(wheel, hashes)
                 except (ValueError, OSError, StopIteration, TypeError) as error:
-                    if len(errors) < 200:
-                        errors.append({'entry': file.relative_to(cache).as_posix(), 'reason': str(error)})
+                    issue(file, error, filename, hashes)
     entries = []
     for archive, source in sorted(sources.items()):
         try:
@@ -204,11 +226,15 @@ def migrate(cache, output, *, locked_hashes=None, repository=None):
                 continue
             entries.append({'fileName': wheel.name, 'sha256': digest(wheel), 'sourceHashes': sorted(source['hashes'])})
         except (ValueError, OSError, KeyError) as error:
-            if len(errors) < 200:
-                errors.append({'entry': archive.relative_to(cache).as_posix(), 'reason': str(error)})
-    unknown = len(set(archives.values()) - sources.keys())
+            issue(archive, error, source['filename'], source['hashes'])
+    orphaned = set(archives.values()) - sources.keys()
+    unknown = len(orphaned)
+    if locked_hashes is None:
+        for archive in sorted(orphaned):
+            identity = next((d.name for d in archive.glob('*.dist-info') if not d.is_symlink()), None)
+            issue(archive, '没有可验证的来源摘要' + (' · ' + identity if identity else ''), unverified.get(archive))
     return {'entries': entries, 'scanned': len(archives), 'unreferenced': unknown, 'errors': errors,
-            'note': '原缓存保留；只有来源摘要和 RECORD 内容校验通过的缓存可迁移。'}
+            'note': '只有来源摘要和 RECORD 内容校验通过的缓存可迁移。'}
 
 
 if __name__ == '__main__':

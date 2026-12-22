@@ -18,6 +18,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class PythonDependencyCheckService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ImageArtifactStore artifacts;
     private final PythonDependencyRepository repository;
     private final ProjectReleaseService releases;
     private final ProjectConsoleService console;
@@ -51,6 +53,14 @@ public class PythonDependencyCheckService {
      * @throws IllegalArgumentException 项目、镜像、仓库或并发数无效
      */
     public synchronized Map<String, Object> start(Long configId, Long releaseId, String selectedImage) throws IOException {
+        return start(configId, releaseId, selectedImage, null);
+    }
+
+    /** 以打包时相同的架构和运行镜像检查离线依赖。 */
+    public synchronized Map<String, Object> start(Long configId, Long releaseId, String selectedImage, String target) throws IOException {
+        if (target != null && !"linux/arm64".equals(target) && !"linux/amd64".equals(target)) {
+            throw new IllegalArgumentException("检测架构仅支持 linux/amd64 或 linux/arm64");
+        }
         if (!"PYTHON".equals(console.profile(configId).getRuntime())) throw new IllegalArgumentException("仅 Python 服务支持依赖检测");
         Path source = releases.download(configId, releaseId);
         String image = selectedImage == null || selectedImage.trim().isEmpty()
@@ -67,7 +77,7 @@ public class PythonDependencyCheckService {
                 try (InputStream in = new ClassPathResource("runtime/" + helper).getInputStream()) { Files.copy(in, directory.resolve(helper)); }
             }
             Map<String, Object> job = new LinkedHashMap<>(); job.put("id", UUID.randomUUID().toString()); job.put("configId", configId.toString()); job.put("releaseId", releaseId.toString());
-            job.put("image", image); job.put("state", "RUNNING"); job.put("message", "等待镜像内离线检测"); job.put("updatedAt", Instant.now().toString());
+            job.put("targetPlatform", target); job.put("image", image); job.put("state", "RUNNING"); job.put("message", "等待镜像内离线检测"); job.put("updatedAt", Instant.now().toString());
             jobs.put((String)job.get("id"), job); Path work = directory;
             executor.submit(() -> execute(job, work, image, lease)); return new LinkedHashMap<>(job);
         } catch (IOException | RuntimeException error) { lease.close(); if (directory != null) remove(directory); throw error; }
@@ -81,7 +91,9 @@ public class PythonDependencyCheckService {
     private void execute(Map<String, Object> job, Path work, String image, PythonDependencyRepository.Lease lease) {
         String container = "shipyard-dependency-check-" + job.get("id"); boolean attempted = false;
         try {
-            DockerRuntimePlatform.NativeImage runtime = DockerRuntimePlatform.requireNativeImage(runner, image);
+            DockerRuntimePlatform.NativeImage runtime = artifacts == null
+                    ? DockerRuntimePlatform.requireBuildImage(runner, image, (String) job.get("targetPlatform"))
+                    : artifacts.resolvePython(image, (String) job.get("targetPlatform"));
             List<String> command = new ArrayList<>(Arrays.asList("docker", "run", "--rm", "--pull", "never", "--platform", runtime.platform, "--name", container,
                 "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "2g", "--cpus", "2",
                 "--env", "UV_PYTHON_DOWNLOADS=never", "--env", "UV_CACHE_DIR=/tmp/shipyard-uv-cache", "--env", "UV_LINK_MODE=copy",

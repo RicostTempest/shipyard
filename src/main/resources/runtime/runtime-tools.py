@@ -108,29 +108,28 @@ def prepare(args):
         spec.loader.exec_module(module)
         archive_sha256 = json.loads((code / '.shipyard-runtime-receipt.json').read_text())['archive_sha256']
         delta_wheels = Path('/opt/pywork/delta-wheels')
-        portable = module.prepare_bundle(code, WORKSPACE, archive_sha256, expected_mode=expected_mode,
+        portable = module.prepare_bundle(code, WORKSPACE, archive_sha256, expected_mode=expected_mode, links=Path("/opt/pywork/wheel-stage/wheels"),
                                          repository=delta_wheels if delta_wheels.is_dir() else None)
         print('DEPENDENCY_SOURCE=bundle', flush=True)
     manifest = code / 'pyproject.toml'
-    if manifest.exists():
+    if wheel_stage:
+        stage = Path(wheel_stage)
+        receipt = json.loads((code / '.shipyard-runtime-receipt.json').read_text())
+        wheels = json.loads((stage / 'managed-wheels.json').read_text())
+        if (wheels.get('archiveSha256') != receipt['archive_sha256']
+                or wheels.get('imageId') != os.environ.get('SHIPYARD_DEPENDENCY_IMAGE_ID')):
+            raise ValueError('Managed wheel set does not match the staged application and image')
+        print('DEPENDENCY_SOURCE=managed-wheelhouse', flush=True)
+        install_env = dict(env, UV_NO_CONFIG='true')
+        invoke([uv, 'venv', '--python', '/usr/local/bin/python3', venv], env=install_env)
+        invoke([uv, 'pip', 'sync', '--offline', '--no-index', '--only-binary', ':all:',
+                '--find-links', stage / 'wheels', '--require-hashes', '--allow-empty-requirements',
+                '--python', venv / 'bin/python', stage / 'wheel-requirements.txt'], env=install_env)
+    elif manifest.exists():
         if not (code/'uv.lock').exists():
             raise ValueError('uv.lock is required when pyproject.toml exists')
         install = [uv, 'sync', '--locked', '--no-dev', '--no-install-project', '--python', '/usr/local/bin/python3', '--project', code]
-        if wheel_stage:
-            stage = Path(wheel_stage)
-            receipt = json.loads((code / '.shipyard-runtime-receipt.json').read_text())
-            wheels = json.loads((stage / 'managed-wheels.json').read_text())
-            if (wheels.get('archiveSha256') != receipt['archive_sha256']
-                    or wheels.get('imageId') != os.environ.get('SHIPYARD_DEPENDENCY_IMAGE_ID')):
-                raise ValueError('Managed wheel set does not match the staged application and image')
-            print('DEPENDENCY_SOURCE=managed-wheelhouse', flush=True)
-            with tempfile.TemporaryDirectory(prefix='shipyard-install-cache-') as empty_cache:
-                install_env = dict(env, UV_CACHE_DIR=empty_cache, UV_NO_CONFIG='true')
-                invoke([uv, 'venv', '--python', '/usr/local/bin/python3', venv], env=install_env)
-                invoke([uv, 'pip', 'sync', '--offline', '--no-index', '--only-binary', ':all:',
-                        '--find-links', stage / 'wheels', '--require-hashes', '--allow-empty-requirements',
-                        '--python', venv / 'bin/python', stage / 'wheel-requirements.txt'], env=install_env)
-        elif portable:
+        if portable:
             # Index overrides on uv sync invalidate source metadata in a valid lock.
             # Validate/export the unchanged lock first, then install its hashed pins.
             pinned = release / 'dependency-requirements.txt'
@@ -139,7 +138,7 @@ def prepare(args):
                     '--output-file', pinned], env=env)
             module.add_wheel_hashes(pinned, portable)
             invoke([uv, 'venv', '--python', '/usr/local/bin/python3', venv], env=env)
-            invoke([uv, 'pip', 'sync', '--offline', '--no-index', '--find-links', portable,
+            invoke([uv, 'pip', 'sync', '--offline', '--no-index', '--only-binary', ':all:', '--find-links', portable,
                     '--require-hashes', '--python', venv / 'bin/python', pinned], env=env)
         elif os.environ.get('SHIPYARD_DEPENDENCY_RESOURCES'):
             # Export preserves registry identities in the original uv.lock.

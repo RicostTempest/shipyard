@@ -45,7 +45,14 @@ public class PythonBaseImageService {
     private final RuntimeCommandRunner runner;
     private final ProjectResourceStorage storage;
     private final ObjectMapper mapper;
-    private final ReentrantLock transfer = new ReentrantLock();
+    private ReentrantLock transfer = new ReentrantLock();
+    private ImageArtifactStore artifacts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void connectArtifacts(ImageArtifactStore store) {
+        artifacts = store;
+        transfer = store.transfer;
+    }
     private final Map<String, Job> jobs = new LinkedHashMap<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "python-base-image");
@@ -215,6 +222,7 @@ public class PythonBaseImageService {
         String validated = image(reference);
         transfer.lock();
         try {
+            if (!importing && artifacts != null) artifacts.ensurePresent(validated, nativePlatform());
             Map<String, Object> inspected = importing ? null : inspectImage(validated, javaImage);
             if (!importing) requireReady(inspected);
             List<String> command = importing
@@ -226,6 +234,7 @@ public class PythonBaseImageService {
                 inspected = inspectImage(validated, javaImage);
                 requireReady(inspected);
                 if (!loadedExpectedImage(result.getOutput(), inspected)) throw new IllegalArgumentException("归档未加载声明的镜像：" + validated);
+                if (artifacts != null) artifacts.captureLoaded(result.getOutput());
             } else if (!Files.isRegularFile(archive) || Files.size(archive) == 0) {
                 throw new IOException("Docker 未生成镜像归档");
             }
@@ -296,7 +305,14 @@ public class PythonBaseImageService {
      */
     public Map<String, Object> startImageImport(String name, long size, InputStream input) throws IOException {
         try (InputStream body = input) {
-            return submitImport(null, false, false, name, size, body);
+            return submitImport(null, false, false, false, name, size, body);
+        }
+    }
+
+    /** 暂存 DBX 归档，后台提取允许的镜像后再交给 Docker。 */
+    public Map<String, Object> startDbxImport(String name, long size, InputStream input) throws IOException {
+        try (InputStream body = input) {
+            return submitImport(null, false, false, true, name, size, body);
         }
     }
 
@@ -304,11 +320,11 @@ public class PythonBaseImageService {
         if (file == null || file.isEmpty()) throw new IllegalArgumentException("请选择非空镜像归档");
         if (file.getSize() > MAX_UPLOAD_BYTES) throw new IllegalArgumentException("镜像包不能超过 4GB");
         try (InputStream body = file.getInputStream()) {
-            return submitImport(image, javaImage, armBuild, file.getOriginalFilename(), file.getSize(), body);
+            return submitImport(image, javaImage, armBuild, false, file.getOriginalFilename(), file.getSize(), body);
         }
     }
 
-    private Map<String, Object> submitImport(String image, boolean javaImage, boolean armBuild,
+    private Map<String, Object> submitImport(String image, boolean javaImage, boolean armBuild, boolean dbx,
             String name, long expected, InputStream input) throws IOException {
         if (name == null || name.length() > 255 || name.chars().anyMatch(Character::isISOControl)
                 || !name.toLowerCase(java.util.Locale.ROOT).matches(".+\\.(tar|tar\\.gz|tgz)")) {
@@ -320,6 +336,7 @@ public class PythonBaseImageService {
         synchronized (this) {
             job = reserve("IMPORT", image, javaImage, armBuild);
             job.archiveName = name;
+            job.dbx = dbx;
         }
         try {
             long size = 0;
@@ -448,9 +465,12 @@ public class PythonBaseImageService {
                 if (!Boolean.TRUE.equals(inspected.get("present"))) throw new IllegalArgumentException(String.valueOf(inspected.get("message")));
             }
             Path archiveToLoad = job.archive;
-            if (job.armBuild) {
+            if (job.dbx) {
+                archiveToLoad = job.directory.resolve("dbx-image.tar");
+                DockerImageArchive.prepareDbx(job.archive, archiveToLoad, mapper);
+            } else if (job.armBuild) {
                 archiveToLoad = job.directory.resolve("arm64-image.tar");
-                PythonArmImageArchive.prepare(job.archive, archiveToLoad, job.image, DockerRuntimePlatform.armReference(job.image), mapper);
+                DockerImageArchive.prepareArm(job.archive, archiveToLoad, job.image, DockerRuntimePlatform.armReference(job.image), mapper);
             }
             List<String> command = "IMPORT".equals(job.operation)
                     ? Arrays.asList("docker", "image", "load", "--input", archiveToLoad.toString())
@@ -468,6 +488,13 @@ public class PythonBaseImageService {
                         throw new IllegalArgumentException("归档已加载，但未包含指定的基础镜像；服务器上的同名镜像来自之前的初始化。请核对镜像包及镜像名称。");
                     }
                 }
+                if (artifacts != null) {
+                    try {
+                        artifacts.captureLoaded(result.getOutput());
+                    } catch (IOException | RuntimeException error) {
+                        throw new IOException("Docker 已加载镜像，但制品入库失败，请从镜像仓库重新保存：" + error.getMessage(), error);
+                    }
+                }
             } else {
                 if (!Files.isRegularFile(job.archive) || Files.size(job.archive) == 0) throw new IOException("Docker 未生成有效镜像归档");
                 synchronized (this) { job.archiveSize = Files.size(job.archive); }
@@ -475,7 +502,7 @@ public class PythonBaseImageService {
             }
             if (!keepArchive) remove(job.directory);
             String message = keepArchive ? "基础镜像导出成功，请下载并在目标服务器导入。文件保留24小时或至平台重启，最多保留五个任务。"
-                    : job.image == null ? "镜像导入成功。" : "基础镜像导入成功，已通过运行环境检查。";
+                    : job.image == null ? "镜像导入成功。" : "基础镜像导入成功，已通过镜像元数据检查。";
             finish(job, "SUCCESS", message);
         } catch (RuntimeException | IOException error) {
             remove(job.directory);
@@ -564,6 +591,7 @@ public class PythonBaseImageService {
     }
 
     private static final class Job {
+        private boolean dbx;
         private final String id = UUID.randomUUID().toString();
         private final String operation;
         private final boolean javaImage;

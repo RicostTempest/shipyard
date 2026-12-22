@@ -36,7 +36,7 @@ public class ConsoleAuthFilter extends OncePerRequestFilter {
             + "|configs/[^/]+/runtime(?:/health)?)");
     private static final Pattern CENTER_LOCKED_POSTS = Pattern.compile(
             "/api/v2/(?:projects/import"
-            + "|docker-images/(?:imports|remove)"
+            + "|docker-images/(?:imports|remove|artifacts|artifacts/restore)"
             + "|configs/[^/]+/(?:runtime/docker-run|parameters/import-env|sql-scripts|releases(?:/[^/]+/dependency-exports)?))");
     private static final Pattern CENTER_LOCKED_DELETES = Pattern.compile(
             "/api/v2/configs/[^/]+/(?:runtime|sql-scripts/[^/]+)");
@@ -102,7 +102,8 @@ public class ConsoleAuthFilter extends OncePerRequestFilter {
             reject(response, 409, "发布工作目录正在迁移，请等待任务完成");
             return;
         }
-        if (write && !center.hasFullAccess() && isLockedOperation(request.getMethod(), uri)) {
+        if (!center.hasFullAccess() && ((write && isLockedOperation(request.getMethod(), uri))
+                || uri.startsWith("/api/v2/docker-images/artifacts/") && uri.endsWith("/download"))) {
             reject(response, FORBIDDEN_STATUS, CENTER_LOCKED);
             return;
         }

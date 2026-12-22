@@ -21,16 +21,16 @@ import org.apache.commons.io.input.BoundedInputStream;
 /**
  * @author xiesong
  * @date 2026-11-25
- * @description 从 Docker save 归档中选取 ARM64 Python 镜像并隔离导入标签
+ * @description 从 Docker save 归档中提取受限镜像，仅保留指定标签
  */
-final class PythonArmImageArchive {
+final class DockerImageArchive {
     private static final String MANIFEST = "manifest.json";
     private static final long MAX_BYTES = 4L * 1024 * 1024 * 1024;
     private static final int MAX_JSON_BYTES = 1024 * 1024;
 
-    private PythonArmImageArchive() { }
+    private DockerImageArchive() { }
 
-    static void prepare(Path source, Path destination, String reference, String alias, ObjectMapper mapper) throws IOException {
+    static void prepareArm(Path source, Path destination, String reference, String alias, ObjectMapper mapper) throws IOException {
         JsonNode manifest = readManifest(source, mapper);
         if (manifest == null || !manifest.isArray()) throw new IllegalArgumentException("请选择 Docker save 生成的镜像归档");
         ObjectNode selected = null;
@@ -45,6 +45,27 @@ final class PythonArmImageArchive {
             }
         }
         if (selected == null) throw new IllegalArgumentException("归档不包含所选 Python 基础镜像：" + reference);
+        writeImage(source, destination, selected, java.util.Collections.singleton(alias), true, mapper);
+    }
+
+    static void prepareDbx(Path source, Path destination, ObjectMapper mapper) throws IOException {
+        JsonNode manifest = readManifest(source, mapper);
+        if (manifest == null || !manifest.isArray() || manifest.size() != 1 || !manifest.get(0).path("RepoTags").isArray()) {
+            throw new IllegalArgumentException("请单独导出一个带标签的 DBX 镜像");
+        }
+        JsonNode selected = manifest.get(0);
+        Set<String> tags = new LinkedHashSet<>();
+        for (JsonNode tag : selected.path("RepoTags")) {
+            if (!DbxDockerService.isDbxImage(tag.asText())) throw new IllegalArgumentException("归档包含非 DBX 镜像标签");
+            tags.add(tag.asText());
+        }
+        if (tags.isEmpty()) throw new IllegalArgumentException("归档缺少 DBX 镜像标签");
+        // 重建归档，避免 Docker 读取原归档中的其他标签或 OCI 索引。
+        writeImage(source, destination, selected, tags, false, mapper);
+    }
+
+    private static void writeImage(Path source, Path destination, JsonNode selected, Set<String> tags,
+                                   boolean armPython, ObjectMapper mapper) throws IOException {
         String config = blobPath(selected.path("Config"), "[a-f0-9]{64}\\.json");
         JsonNode layers = selected.path("Layers");
         if (!layers.isArray() || layers.size() > 256) throw new IllegalArgumentException("归档含无效的镜像层清单");
@@ -71,10 +92,12 @@ final class PythonArmImageArchive {
                     byte[] data = readJsonBytes(input, entry);
                     JsonNode metadata = mapper.readTree(data);
                     JsonNode labels = metadata == null ? mapper.missingNode() : metadata.path("config").path("Labels");
-                    if (metadata == null || !"linux".equals(metadata.path("os").asText())
-                            || !"arm64".equals(metadata.path("architecture").asText())
+                    if (metadata == null || !"linux".equals(metadata.path("os").asText())) {
+                        throw new IllegalArgumentException("请选择 Linux 镜像");
+                    }
+                    if (armPython && (!"arm64".equals(metadata.path("architecture").asText())
                             || !"2".equals(labels.path("io.pywork.runtime").asText())
-                            || !"0.13.7".equals(labels.path("io.pywork.uv.version").asText())) {
+                            || !"0.13.7".equals(labels.path("io.pywork.uv.version").asText()))) {
                         throw new IllegalArgumentException("需要 Linux ARM64 的 PYWORK runtime v2（UV 0.13.7）镜像");
                     }
                     write(output, name, data);
@@ -92,19 +115,24 @@ final class PythonArmImageArchive {
             ObjectNode archiveImage = mapper.createObjectNode();
             archiveImage.put("Config", config);
             archiveImage.set("Layers", normalizedLayers);
-            archiveImage.putArray("RepoTags").add(alias);
+            ArrayNode references = archiveImage.putArray("RepoTags");
+            tags.forEach(references::add);
             ArrayNode updatedManifest = mapper.createArrayNode().add(archiveImage);
             write(output, MANIFEST, mapper.writeValueAsBytes(updatedManifest));
         }
     }
 
-    private static JsonNode readManifest(Path source, ObjectMapper mapper) throws IOException {
+    static JsonNode readManifest(Path source, ObjectMapper mapper) throws IOException {
+        return readEntry(source, MANIFEST, mapper);
+    }
+
+    static JsonNode readEntry(Path source, String entryName, ObjectMapper mapper) throws IOException {
         try (TarArchiveInputStream input = open(source)) {
             TarArchiveEntry entry;
             long remaining = MAX_BYTES;
             while ((entry = input.getNextEntry()) != null) {
                 remaining = subtract(remaining, entry);
-                if (MANIFEST.equals(cleanName(entry.getName()))) {
+                if (entryName.equals(cleanName(entry.getName()))) {
                     validateFile(entry);
                     return mapper.readTree(readJsonBytes(input, entry));
                 }

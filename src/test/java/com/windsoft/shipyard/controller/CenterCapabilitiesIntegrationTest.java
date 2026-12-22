@@ -70,10 +70,14 @@ class CenterCapabilitiesIntegrationTest {
         long id = data(created).path("id").asLong();
         String base = "/api/v2/configs/" + id;
         for (String route : new String[]{base + "/releases", base + "/releases/1/dependency-exports",
-                base + "/runtime/docker-run", "/api/v2/docker-images/imports", "/api/v2/docker-images/remove"}) {
+                base + "/runtime/docker-run", "/api/v2/docker-images/imports", "/api/v2/docker-images/remove",
+                "/api/v2/docker-images/artifacts", "/api/v2/docker-images/artifacts/restore"}) {
             mvc.perform(asSession(post(route), locked).content("{}"))
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(403));
         }
+        mvc.perform(asSession(post("/api/v2/dbx-installation/service/image-imports"), locked)
+                .param("filename", "dbx.tar").contentType("application/octet-stream").content("invalid archive"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").isNotEmpty());
         mvc.perform(asSession(post("/api/v2/environment-bundles/exports"), locked).content("{}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(get(base + "/releases").session(session(locked))).andExpect(status().isOk());

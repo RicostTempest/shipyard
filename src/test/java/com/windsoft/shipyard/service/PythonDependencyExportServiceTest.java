@@ -65,6 +65,32 @@ class PythonDependencyExportServiceTest {
         verify(runner).run(argThat(command -> command.contains("--platform")
                 && command.contains("linux/amd64") && command.contains(imageId)), isNull(), eq(900));
     }
+    @Test void failedExportKeepsOnlyCompletedLockedWheels() throws Exception {
+        PythonDependencyRepository repository = configureRepository(true);
+        String imageId = "sha256:" + String.join("", Collections.nCopies(64, "a"));
+        when(runner.run(anyList(), isNull(), eq(30))).thenReturn(new RuntimeCommandRunner.Result(0, imageId + " linux amd64"));
+        when(runner.run(anyList(), isNull(), eq(900))).thenAnswer(call -> {
+            List<String> command = call.getArgument(0);
+            String mount = command.stream().filter(value -> value.endsWith("dst=/work")).findFirst().get();
+            Path work = Paths.get(mount.substring("type=bind,src=".length(), mount.length() - ",dst=/work".length()));
+            Path wheels = Files.createDirectory(work.resolve("downloaded"));
+            String name = "demo_pkg-1.0-py3-none-any.whl";
+            Path wheel = Files.write(wheels.resolve(name), PythonDependencyRepositoryTest.wheel("demo-pkg", "1.0", "demo"));
+            Files.write(wheels.resolve("other_pkg-1.0-py3-none-any.whl"), PythonDependencyRepositoryTest.wheel("other-pkg", "1.0", "other"));
+            String sha = ProjectResourceStorage.hash(wheel);
+            Map<String,Object> entry = new HashMap<>();
+            entry.put("fileName", name); entry.put("sha256", sha);
+            entry.put("origin", "COLLECTED"); entry.put("sourceHashes", Collections.emptyList());
+            Path receipts = Files.createDirectory(work.resolve("downloaded-receipts"));
+            new com.fasterxml.jackson.databind.ObjectMapper().writeValue(receipts.resolve(sha + ".json").toFile(), entry);
+            return new RuntimeCommandRunner.Result(1, "network error");
+        });
+        Map<String,Object> status = await((String)service.start(1L,2L,"FULL",null).get("id"));
+        assertEquals("FAILED", status.get("state"));
+        assertEquals(1, repository.packages().size(), status.toString());
+        assertEquals("demo_pkg-1.0-py3-none-any.whl", repository.packages().get(0).getFileName());
+    }
+
     @Test void exportFailureIsTerminalAndDoesNotExposeCredentials() throws Exception {
         configureRepository(true);
         String imageId="sha256:"+String.join("",Collections.nCopies(64,"a"));
@@ -147,8 +173,8 @@ class PythonDependencyExportServiceTest {
         }
         assertEquals(3, runs.get());
         assertEquals(3, results.size());
-        assertEquals(2, conflicts);
-        assertEquals(1, repository.packages().size());
+        assertEquals(0, conflicts);
+        assertEquals(3, repository.packages().size());
     }
     @Test void configuredRepositoryControlsOfflineExportAndCollectsVerifiedDistributions() throws Exception {
         PythonDependencyRepository repository = configureRepository(false);
@@ -175,7 +201,7 @@ class PythonDependencyExportServiceTest {
         when(console.environment(1L, null)).thenReturn(environment);
         String imageId = "sha256:" + String.join("", Collections.nCopies(64, "a"));
         when(runner.run(anyList(), isNull(), eq(30)))
-                .thenReturn(new RuntimeCommandRunner.Result(0, imageId + " linux arm64 2 0.13.7"));
+                .thenReturn(new RuntimeCommandRunner.Result(0, imageId + " linux arm64 {\"io.pywork.runtime\":\"2\",\"io.pywork.uv.version\":\"0.13.7\"}"));
         when(runner.run(anyList(), isNull(), eq(900))).thenAnswer(call -> {
             List<String> command = call.getArgument(0);
             assertTrue(command.contains("linux/arm64"));
@@ -263,14 +289,13 @@ class PythonDependencyExportServiceTest {
         String id = (String) service.start(1L, 2L, "FULL", null).get("id");
         Map<String, Object> status = await(id);
         assertEquals("SUCCESS", status.get("state"), status.toString());
-        assertTrue(status.get("message").toString().contains("跳过 1 个"), status.toString());
-        assertTrue(status.get("message").toString().contains(name), status.toString());
         assertArrayEquals(result, Files.readAllBytes(service.download(1L, id)));
         assertArrayEquals(existing, Files.readAllBytes(repository.download(original.getId())));
-        assertEquals(Arrays.asList("UPLOAD", "COLLECTED"), Arrays.asList(
-                repository.packages().get(0).getOrigin(), repository.packages().get(1).getOrigin()));
-        assertEquals(2, repository.packages().size());
-        assertTrue(repository.packages().get(0).getSourceHashes().isEmpty());
+        assertEquals(3, repository.packages().size());
+        PythonDependencyRepository.PackageInfo variant = repository.packages().stream()
+                .filter(item -> item.isVariant() && name.equals(item.getFileName())).findFirst().get();
+        assertEquals(recovered ? "BUILT" : "COLLECTED", variant.getOrigin());
+        assertArrayEquals(selected, Files.readAllBytes(repository.download(variant.getId())));
     }
     private PythonDependencyRepository configureRepository(boolean online) throws Exception {
         PythonDependencyRepository repository = new PythonDependencyRepository(temp.resolve("repository-settings.json").toString(), new com.fasterxml.jackson.databind.ObjectMapper());

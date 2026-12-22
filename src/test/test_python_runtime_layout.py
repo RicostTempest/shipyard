@@ -132,6 +132,8 @@ case "$1" in
             exit 0
         elif [[ "$*" == *'--mode LEGACY'* ]]; then
             exit 0
+        elif [[ "$LAUNCHER_TEST_PREPARE" == true && "$*" != *'runtime-tools.py prepare'* ]]; then
+            exit 0
         elif [[ "$*" == *IMAGE_PYTHON_READY* ]]; then
             if [[ "${LAUNCHER_TEST_IMAGE_FAIL:-false}" == true ]]; then
                 printf 'exec /usr/local/bin/python: no such file or directory\\n' >&2
@@ -259,6 +261,19 @@ exit 0
         self.assertIn('LEGACY\n', self.calls)
         self.assertEqual(2, self.calls.count('--network\nnone\n'))
         self.assertEqual(2, self.calls.count('--offline\n'))
+
+    def test_install_cache_is_scoped_to_prepare_platform_and_image(self):
+        for arch in ('amd64', 'arm64'):
+            with self.subTest(arch=arch):
+                self.root = Path(self.temporary.name) / arch
+                self.root.mkdir()
+                result = self.launch(project_env={'SHIPYARD_DEPENDENCY_MODE': 'FULL',
+                    'LAUNCHER_TEST_PREPARE': 'true', 'LAUNCHER_TEST_DOCKER_ARCH': arch,
+                    'LAUNCHER_TEST_IMAGE_ARCH': arch})
+                self.assertEqual(73, result.returncode, result.stdout + result.stderr)
+                self.assertIn('linux-' + arch + '/' + '0' * 64 + ',dst=/opt/uv/cache', self.calls)
+                self.assertEqual(1, self.calls.count('dst=/opt/uv/cache'))
+                self.assertIn('UV_CACHE_DIR=/opt/uv/cache', self.calls)
 
     def test_full_bundle_uses_container_cache_and_skips_shared_repository(self):
         missing = self.posix(self.root / 'missing')

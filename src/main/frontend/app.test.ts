@@ -144,6 +144,7 @@ describe("Authenticated shell mount order", () => {
     const groups = wrapper.findAll(".nav-group-toggle");
     expect(groups.map((button) => button.text())).toEqual([
       "发布",
+      "制品",
       "数据库",
       "操作系统",
       "设置",
@@ -174,6 +175,7 @@ describe("Authenticated shell mount order", () => {
       JSON.parse(localStorage.getItem("shipyard.sidebar")!).groups,
     ).toEqual({
       publish: false,
+      artifacts: false,
       database: false,
       system: false,
       settings: false,

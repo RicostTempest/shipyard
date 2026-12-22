@@ -1,5 +1,6 @@
 <!-- @author xiesong @date 2026-11-18 @description 服务SQL仓库、版本制品及统一发布弹窗 -->
 <script setup lang="ts">
+import { deliveryKind, projectText } from "../deliveryPaste";
 import { RouterLink } from "vue-router";
 import {
   computed,
@@ -491,6 +492,7 @@ async function refresh() {
   }
 }
 function pick(files?: FileList | File[] | null) {
+  pasteSequence++;
   if (
     !files?.length ||
     busy.value ||
@@ -526,6 +528,7 @@ function pick(files?: FileList | File[] | null) {
   failure.value = "";
 }
 function selectPublishAction(action: PublishAction) {
+  pasteSequence++;
   if (publishAction.value === action) return;
   publishAction.value = action;
   selectedFile.value = undefined;
@@ -578,6 +581,21 @@ async function closeSqlDraft() {
   if (busy.value || !(await confirmDiscardChanges(sqlDirty()))) return;
   sqlDraft.value = undefined;
 }
+let pasteSequence = 0;
+async function stagePaste(file: File) {
+  const sequence = ++pasteSequence;
+  selectedFile.value = undefined;
+  uploadedResource.value = undefined;
+  try {
+    const action = await deliveryKind(file);
+    if (!alive || sequence !== pasteSequence || busy.value || releasePreview.value) return;
+    if (action === "environment") throw new Error("请到环境准备导入环境 ZIP");
+    selectPublishAction(action);
+    pick([file]);
+  } catch (error) {
+    if (alive && sequence === pasteSequence) failure.value = errorText(error);
+  }
+}
 function paste(event: ClipboardEvent) {
   if (event.defaultPrevented || busy.value || props.mode === "releases" || releasePreview.value || importedWorkspace.value) return;
   if (props.mode === "scripts" && (!auth.fullCapabilities || active.value)) return;
@@ -597,7 +615,9 @@ function paste(event: ClipboardEvent) {
     return;
   if (event.clipboardData?.files.length) {
     event.preventDefault();
-    pick(event.clipboardData.files);
+    if (props.mode === "scripts") pick(event.clipboardData.files);
+    else if (event.clipboardData.files.length === 1) void stagePaste(event.clipboardData.files[0]!);
+    else failure.value = "请每次粘贴一个发布文件";
     return;
   }
   const text = event.clipboardData?.getData("text/plain");
@@ -605,9 +625,12 @@ function paste(event: ClipboardEvent) {
   if (props.mode === "scripts") {
     event.preventDefault();
     void editSqlText(text);
-  } else if (publishAction.value === "create" && text.trim().startsWith("{")) {
+  } else {
+    const file = projectText(text);
+    if (!file) return;
     event.preventDefault();
-    pick([new File([text], "project.json", { type: "application/json" })]);
+    selectPublishAction("create");
+    pick([file]);
   }
 }
 async function saveSqlText() {
@@ -1169,7 +1192,7 @@ async function close() {
 }
 onMounted(() => {
   if (props.mode !== "import") void refresh();
-  else if (props.initialFile) pick([props.initialFile]);
+  else if (props.initialFile) void stagePaste(props.initialFile);
   document.addEventListener("paste", paste);
 });
 onBeforeUnmount(() => {
@@ -1407,6 +1430,7 @@ onBeforeUnmount(() => {
           @drop.prevent="drop"
         >
           <Upload :size="28" aria-hidden="true" />
+          <span class="muted">Ctrl+V 自动识别项目 JSON、代码包和版本 ZIP，确认后再提交</span>
           <strong>{{
             selectedFile?.name ?? (publishAction === "update" ? "拖拽或粘贴资源包到此处" : "拖拽文件到此处")
           }}</strong>

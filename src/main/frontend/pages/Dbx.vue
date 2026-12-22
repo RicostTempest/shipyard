@@ -74,7 +74,7 @@ async function sendArchive(file: File, retried = false): Promise<ImportJob> {
   uploadProgress.value = 0;
   const response = await new Promise<{ status: number; data: { code?: number; message?: string; data?: ImportJob } | null }>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v2" + imageEndpoint + "/imports?filename=" + encodeURIComponent(file.name));
+    xhr.open("POST", "/api/v2" + dbxEndpoint + "/image-imports?filename=" + encodeURIComponent(file.name));
     xhr.responseType = "json";
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     if (auth.csrfToken) xhr.setRequestHeader("X-CSRF-Token", auth.csrfToken);
@@ -234,6 +234,7 @@ onBeforeUnmount(() => clearInterval(timer));
       </template>
       <StatusNotice v-else-if="dbxService && !dbxService.canManage" variant="warning" message="Docker 不可用，请检查 Docker 服务和平台运行用户的访问权限。" />
       <template v-else-if="dbxService?.canManage && canManagePackages">
+        <p class="help">无需解锁维护能力。请单独导出一个 DBX 镜像，标签仅支持 t8y2/dbx、docker.cnb.cool/dbxio.com/dbx 或 shipyard-dbx 仓库。</p>
         <ImageArchivePicker v-model="selectedArchive" archive-label="DBX Docker 镜像" :disabled="busy" />
         <div class="dbx-actions">
           <button type="button" class="button" :disabled="!selectedArchive || busy" @click="uploadPackages"><Upload :size="16" />{{ uploading ? (uploadProgress === undefined ? '正在导入镜像…' : `正在上传 ${uploadProgress}%`) : '上传并导入镜像' }}</button>

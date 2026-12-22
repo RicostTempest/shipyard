@@ -111,14 +111,31 @@ class PythonBaseImageServiceTest {
         return job;
     }
 
+    @Test
+    void importsDbxOnlyFromDedicatedArchive() throws Exception {
+        MockMultipartFile mixed = imageArchive("amd64", "shipyard-dbx:latest", "other:test");
+        Map<String, Object> rejected = waitForImport(service.startDbxImport("mixed.tgz", mixed.getSize(), mixed.getInputStream()));
+        assertEquals("FAILED", rejected.get("state"));
+        verify(runner, never()).run(argThat(command -> command.contains("load")), any(), anyInt());
+
+        MockMultipartFile dbx = imageArchive("amd64", "t8y2/dbx:latest");
+        Map<String, Object> imported = waitForImport(service.startDbxImport("dbx.tgz", dbx.getSize(), dbx.getInputStream()));
+        assertEquals("SUCCESS", imported.get("state"), imported.toString());
+        verify(runner).run(argThat(command -> command.contains("load") && command.get(4).endsWith("dbx-image.tar")), any(), anyInt());
+    }
+
     private MockMultipartFile armArchive(String arch) throws Exception {
+        return imageArchive(arch, IMAGE, "unrelated:test");
+    }
+
+    private MockMultipartFile imageArchive(String arch, String... tags) throws Exception {
         String config = "blobs/sha256/" + new String(new char[64]).replace('\0', 'a');
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (TarArchiveOutputStream archive = new TarArchiveOutputStream(new GZIPOutputStream(bytes))) {
             archiveEntry(archive, config, "{\"os\":\"linux\",\"architecture\":\"" + arch
                     + "\",\"config\":{\"Labels\":{\"io.pywork.runtime\":\"2\",\"io.pywork.uv.version\":\"0.13.7\"}}}");
-            archiveEntry(archive, "manifest.json", "[{\"Config\":\"" + config + "\",\"RepoTags\":[\"" + IMAGE
-                    + "\",\"unrelated:test\"],\"Layers\":[]}]");
+            archiveEntry(archive, "manifest.json", "[{\"Config\":\"" + config + "\",\"RepoTags\":" + new ObjectMapper().writeValueAsString(tags)
+                    + ",\"Layers\":[]}]");
         }
         return new MockMultipartFile("file", "runtime.tar.gz", "application/gzip", new ByteArrayInputStream(bytes.toByteArray()));
     }

@@ -60,6 +60,16 @@ class CacheMigrationTest(unittest.TestCase):
         result = migration.migrate(self.cache, self.output)
         self.assertEqual([], result['entries'])
         self.assertIn('integrity mismatch', result['errors'][0]['reason'])
+        self.assertEqual('demo-1.0-py3-none-any.whl', result['errors'][0]['fileName'])
+        self.assertEqual([self.source], result['errors'][0]['sourceHashes'])
+
+    def test_unverified_cache_keeps_platform_for_manual_repair(self):
+        name = 'demo-1.0-cp311-cp311-linux_aarch64.whl'
+        self.reference.write_bytes(msgpack.packb(['abcdefgh', [], name, 0, None]))
+        result = migration.migrate(self.cache, self.output)
+        self.assertEqual([], result['entries'])
+        self.assertEqual(name, result['errors'][0]['fileName'])
+        self.assertEqual(1, result['unreferenced'])
         self.assertEqual([], list(self.output.glob('*.whl')))
 
     def test_normal_export_ignores_old_cache_and_reuses_migrated_wheel_bytes(self):

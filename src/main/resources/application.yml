@@ -54,6 +54,11 @@ mybatis-plus:
 
 # Custom Configuration
 app:
+  wheelhouse:
+    token: ${SHIPYARD_WHEELHOUSE_TOKEN:}
+    upstream: ${SHIPYARD_WHEELHOUSE_UPSTREAM:https://pypi.org/simple/}
+    # 按优先级填写受信任的 HTTPS Simple 索引地址，多个地址用英文逗号分隔。
+    mirrors: ${SHIPYARD_WHEELHOUSE_MIRRORS:}
   center:
     role: ${SHIPYARD_CENTER_ROLE:RELEASE_EXECUTION}
     unlock-key: ${SHIPYARD_CENTER_UNLOCK_KEY:admin}
